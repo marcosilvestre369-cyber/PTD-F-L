@@ -2196,6 +2196,51 @@ class StorageManager {
     return this.store.stocks.find(s => s.id === id);
   }
 
+  private findRecentStockCooldownConflict(
+    articleId: string,
+    articleSku: string,
+    referenceDate: string,
+    excludeRecordId?: string
+  ): { conflict: StockRecord; unlockDate: string } | null {
+    const parseUtcMs = (d: string): number | null => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((d || '').trim());
+      if (!m) return null;
+      return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    };
+
+    const refMs = parseUtcMs(referenceDate);
+    if (refMs === null) return null;
+
+    const THREE_DAYS_MS = 3 * 86_400_000;
+    let latestConflict: StockRecord | null = null;
+    let latestConflictMs = -Infinity;
+
+    for (const s of this.store.stocks) {
+      if (excludeRecordId && s.id === excludeRecordId) continue;
+      if (s.articleId !== articleId && s.articleSku !== articleSku) continue;
+      if (s.type !== 'EXCESSO' && s.type !== 'ROTURA') continue;
+
+      const existingDate = s.registrationDate || (s.createdAt ? s.createdAt.slice(0, 10) : '');
+      const existingMs = parseUtcMs(existingDate);
+      if (existingMs === null) continue;
+
+      if (Math.abs(refMs - existingMs) < THREE_DAYS_MS && existingMs > latestConflictMs) {
+        latestConflict = s;
+        latestConflictMs = existingMs;
+      }
+    }
+
+    if (!latestConflict) return null;
+
+    const unlockDate = new Date(latestConflictMs + THREE_DAYS_MS).toISOString().slice(0, 10);
+    return { conflict: latestConflict, unlockDate };
+  }
+
+  private formatIsoDatePt(isoDate: string): string {
+    const parts = (isoDate || '').split('-');
+    return parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : isoDate;
+  }
+
   public async createStockRecord(
     payload: {
       articleId: string;
@@ -2253,7 +2298,33 @@ class StorageManager {
         };
       }
       resolvedExcessAction = payload.excessAction || 'REVISAO_PARAMETROS';
+    }
 
+    // Regra de bloqueio de 3 dias por artigo (EXCESSO e ROTURA/REVISÃO),
+    // exceto quando o novo registo é Excesso de Stock com Opção de Seguimento "Pedido de Ação".
+    const isPedidoAcaoException =
+      payload.type === 'EXCESSO' && resolvedExcessAction === 'PEDIDO_ACAO';
+    if (!isPedidoAcaoException) {
+      const cooldown = this.findRecentStockCooldownConflict(
+        article.id,
+        article.sku,
+        payload.registrationDate
+      );
+      if (cooldown) {
+        const conflictTypeLabel =
+          cooldown.conflict.type === 'EXCESSO' ? 'Excesso de Stock' : 'Rotura/Revisão';
+        const conflictDatePt = this.formatIsoDatePt(
+          cooldown.conflict.registrationDate || cooldown.conflict.createdAt.slice(0, 10)
+        );
+        const unlockDatePt = this.formatIsoDatePt(cooldown.unlockDate);
+        return {
+          success: false,
+          error: `Já existe um processo de ${conflictTypeLabel} aberto para este artigo em ${conflictDatePt}. Não é possível abrir novo processo durante 3 dias (disponível a partir de ${unlockDatePt}), exceto Excesso de Stock com Opção de Seguimento "Pedido de Ação".`,
+        };
+      }
+    }
+
+    if (payload.type === 'EXCESSO') {
       const existing = this.store.stocks.find(
         s =>
           s.articleId === payload.articleId &&
@@ -2394,6 +2465,35 @@ class StorageManager {
         };
       }
       validatedAssignedTo = matchedManager.name;
+    }
+
+    if (payload.excessAction !== undefined && record.type === 'EXCESSO') {
+      if (payload.excessAction !== 'REVISAO_PARAMETROS' && payload.excessAction !== 'PEDIDO_ACAO') {
+        return {
+          success: false,
+          error: 'Opção inválida. Selecione "Revisão de Parâmetros" ou "Pedido de Ação".',
+        };
+      }
+      if (payload.excessAction === 'REVISAO_PARAMETROS' && record.excessAction !== 'REVISAO_PARAMETROS') {
+        const cooldown = this.findRecentStockCooldownConflict(
+          record.articleId,
+          record.articleSku,
+          record.registrationDate,
+          record.id
+        );
+        if (cooldown) {
+          const conflictTypeLabel =
+            cooldown.conflict.type === 'EXCESSO' ? 'Excesso de Stock' : 'Rotura/Revisão';
+          const conflictDatePt = this.formatIsoDatePt(
+            cooldown.conflict.registrationDate || cooldown.conflict.createdAt.slice(0, 10)
+          );
+          const unlockDatePt = this.formatIsoDatePt(cooldown.unlockDate);
+          return {
+            success: false,
+            error: `Já existe um processo de ${conflictTypeLabel} para este artigo em ${conflictDatePt}. Durante o período de 3 dias (até ${unlockDatePt}), apenas é permitido Excesso de Stock com "Pedido de Ação".`,
+          };
+        }
+      }
     }
 
     const now = new Date().toISOString();

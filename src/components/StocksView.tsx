@@ -294,6 +294,39 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
 
   const selectedArticle = articles.find(a => a.id === selectedArticleId) || null;
 
+  // Detetar antecipadamente bloqueio de 3 dias para o artigo selecionado (o servidor valida sempre contra todos os registos)
+  const recentArticleCooldown = (() => {
+    if (!selectedArticle || !registrationDate) return null;
+    const parseUtcMs = (d: string): number | null => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((d || '').trim());
+      if (!m) return null;
+      return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    };
+    const refMs = parseUtcMs(registrationDate);
+    if (refMs === null) return null;
+    const THREE_DAYS_MS = 3 * 86_400_000;
+    let latest: StockRecord | null = null;
+    let latestMs = -Infinity;
+    for (const s of stocks) {
+      if (s.articleId !== selectedArticle.id && s.articleSku !== selectedArticle.sku) continue;
+      if (s.type !== 'EXCESSO' && s.type !== 'ROTURA') continue;
+      const existingDate = s.registrationDate || (s.createdAt ? s.createdAt.slice(0, 10) : '');
+      const existingMs = parseUtcMs(existingDate);
+      if (existingMs === null) continue;
+      if (Math.abs(refMs - existingMs) < THREE_DAYS_MS && existingMs > latestMs) {
+        latest = s;
+        latestMs = existingMs;
+      }
+    }
+    if (!latest) return null;
+    const unlockDate = new Date(latestMs + THREE_DAYS_MS).toISOString().slice(0, 10);
+    return { record: latest, unlockDate };
+  })();
+
+  const isBlockedByCooldown =
+    Boolean(recentArticleCooldown) &&
+    !(recordType === 'EXCESSO' && excessAction === 'PEDIDO_ACAO');
+
   const renderStockRow = (rec: StockRecord, isPrevious = false) => {
     const isOwner = rec.authorNumber === currentUser.mecanographicNumber;
     const canEdit = isOwner || canManage;
@@ -722,30 +755,53 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                 </label>
 
                 {selectedArticle ? (
-                  <div className="p-3 bg-surface-container border border-amber-border rounded-xl flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono text-xs font-black text-amber-ink bg-amber-tint px-1.5 py-0.5 rounded border border-amber-border shrink-0">
-                          SKU {selectedArticle.sku}
+                  <div className="space-y-2">
+                    <div className="p-3 bg-surface-container border border-amber-border rounded-xl flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-black text-amber-ink bg-amber-tint px-1.5 py-0.5 rounded border border-amber-border shrink-0">
+                            SKU {selectedArticle.sku}
+                          </span>
+                          <strong className="text-xs sm:text-sm text-on-surface truncate">
+                            {selectedArticle.description}
+                          </strong>
+                        </div>
+                        <span className="text-[11px] text-on-surface-muted block mt-0.5">
+                          {selectedArticle.category || 'Geral'} · Unidade: {selectedArticle.unit}
                         </span>
-                        <strong className="text-xs sm:text-sm text-on-surface truncate">
-                          {selectedArticle.description}
-                        </strong>
                       </div>
-                      <span className="text-[11px] text-on-surface-muted block mt-0.5">
-                        {selectedArticle.category || 'Geral'} · Unidade: {selectedArticle.unit}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedArticleId('');
+                          setError(null);
+                        }}
+                        className="text-xs font-bold text-danger-ink bg-danger-tint hover:bg-danger-border/40 border border-danger-border px-2.5 py-1 rounded-lg transition-colors cursor-pointer shrink-0"
+                      >
+                        Alterar
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedArticleId('');
-                        setError(null);
-                      }}
-                      className="text-xs font-bold text-danger-ink bg-danger-tint hover:bg-danger-border/40 border border-danger-border px-2.5 py-1 rounded-lg transition-colors cursor-pointer shrink-0"
-                    >
-                      Alterar
-                    </button>
+
+                    {isBlockedByCooldown && recentArticleCooldown && (
+                      <div className="p-3 bg-danger-tint border border-danger-border rounded-xl text-xs text-danger-ink flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <p className="font-semibold leading-snug">
+                            Já existe um processo de{' '}
+                            {recentArticleCooldown.record.type === 'EXCESSO'
+                              ? 'Excesso de Stock'
+                              : 'Rotura/Revisão'}{' '}
+                            para este artigo em {formatDatePt(recentArticleCooldown.record.registrationDate)}.
+                          </p>
+                          <p className="text-[11px] leading-snug">
+                            Não é possível abrir outro processo durante 3 dias (disponível a partir de{' '}
+                            <strong>{formatDatePt(recentArticleCooldown.unlockDate)}</strong>), exceto{' '}
+                            <strong>Excesso de Stock</strong> com Opção de Seguimento{' '}
+                            <strong>"Pedido de Ação"</strong>.
+                          </p>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -933,6 +989,13 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                 <span className="font-mono text-on-surface-subtle">Nº {currentUser.mecanographicNumber}</span>
               </div>
 
+              {error && (
+                <div className="p-3 bg-danger-tint border border-danger-border rounded-xl text-xs text-danger-ink flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -943,8 +1006,8 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="px-4 py-2 bg-primary hover:bg-primary-hover text-on-primary text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                  disabled={isSubmitting || isBlockedByCooldown}
+                  className="px-4 py-2 bg-primary hover:bg-primary-hover text-on-primary text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isSubmitting ? 'A gravar...' : 'Gravar Registo'}
                 </button>
