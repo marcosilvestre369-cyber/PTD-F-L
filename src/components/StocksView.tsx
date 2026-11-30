@@ -821,8 +821,8 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
               {/* Campos específicos de Excesso de Stock */}
               {recordType === 'EXCESSO' && (
                 <div className="space-y-3 p-3.5 bg-surface-container rounded-xl border border-line">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                    <div className="min-w-0">
                       <label className="block text-xs font-bold text-on-surface mb-1">
                         Quantidade em Caixas *
                       </label>
@@ -833,21 +833,21 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                         required
                         value={boxes}
                         onChange={e => setBoxes(e.target.value ? parseInt(e.target.value) : '')}
-                        className="w-full px-3 py-2 bg-surface-card border border-line rounded-xl text-xs text-on-surface font-mono font-bold focus:outline-none focus:ring-2 focus:ring-amber-brand"
+                        className="w-full h-9 px-3 bg-surface-card border border-line rounded-xl text-xs text-on-surface font-mono font-bold focus:outline-none focus:ring-2 focus:ring-amber-brand"
                       />
                       <p className="text-[10px] text-on-surface-muted mt-0.5">Número inteiro &gt; 0</p>
                     </div>
 
-                    <div>
+                    <div className="min-w-0">
                       <label className="block text-xs font-bold text-on-surface mb-1">
                         Tipo de Data *
                       </label>
                       <select
                         value={dateType}
                         onChange={e => setDateType(e.target.value as StockDateType)}
-                        className="w-full px-3 py-2 bg-surface-card border border-line rounded-xl text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand font-semibold"
+                        className="w-full h-9 px-3 bg-surface-card border border-line rounded-xl text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand font-semibold"
                       >
-                        <option value="R's">R's (Rótulo literal)</option>
+                        <option value="R's">R's</option>
                         <option value="Validade">Validade</option>
                       </select>
                     </div>
@@ -862,7 +862,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                       required
                       value={stockDate}
                       onChange={e => setStockDate(e.target.value)}
-                      className="w-full px-3 py-2 bg-surface-card border border-line rounded-xl text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand font-medium"
+                      className="w-full h-9 px-3 bg-surface-card border border-line rounded-xl text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand font-medium"
                     />
                   </div>
 
@@ -870,11 +870,11 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                     <label className="block text-xs font-bold text-on-surface mb-1.5">
                       Opção de Seguimento *
                     </label>
-                    <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface-card rounded-xl border border-line">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-1 bg-surface-card rounded-xl border border-line">
                       <button
                         type="button"
                         onClick={() => setExcessAction('REVISAO_PARAMETROS')}
-                        className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`w-full py-2 px-3 rounded-lg text-xs font-semibold text-center leading-snug transition-colors cursor-pointer ${
                           excessAction === 'REVISAO_PARAMETROS'
                             ? 'bg-primary text-on-primary'
                             : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-container'
@@ -885,7 +885,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                       <button
                         type="button"
                         onClick={() => setExcessAction('PEDIDO_ACAO')}
-                        className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`w-full py-2 px-3 rounded-lg text-xs font-semibold text-center leading-snug transition-colors cursor-pointer ${
                           excessAction === 'PEDIDO_ACAO'
                             ? 'bg-primary text-on-primary'
                             : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-container'
@@ -1048,8 +1048,8 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
 
               {editingRecord.type === 'EXCESSO' && (
                 <div className="space-y-3 p-3.5 bg-surface-container rounded-xl border border-line">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                    <div className="min-w-0">
                       <label className="block text-xs font-bold text-on-surface-muted mb-1">
                         Caixas (inteiro &gt; 0)
                       </label>
@@ -1059,18 +1059,18 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                         step="1"
                         value={editBoxes}
                         onChange={e => setEditBoxes(e.target.value ? parseInt(e.target.value) : '')}
-                        className="w-full px-3 py-1.5 bg-surface-card border border-line rounded-xl text-xs font-mono font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand"
+                        className="w-full h-9 px-3 bg-surface-card border border-line rounded-xl text-xs font-mono font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand"
                       />
                     </div>
 
-                    <div>
+                    <div className="min-w-0">
                       <label className="block text-xs font-bold text-on-surface-muted mb-1">
                         Tipo de Data
                       </label>
                       <select
                         value={editDateType}
                         onChange={e => setEditDateType(e.target.value as StockDateType)}
-                        className="w-full px-3 py-1.5 bg-surface-card border border-line rounded-xl text-xs font-semibold text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand"
+                        className="w-full h-9 px-3 bg-surface-card border border-line rounded-xl text-xs font-semibold text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand"
                       >
                         <option value="R's">R's</option>
                         <option value="Validade">Validade</option>
@@ -1078,8 +1078,8 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                    <div className="min-w-0">
                       <label className="block text-xs font-bold text-on-surface-muted mb-1">
                         Data
                       </label>
@@ -1087,18 +1087,18 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                         type="date"
                         value={editStockDate}
                         onChange={e => setEditStockDate(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-surface-card border border-line rounded-xl text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand font-medium"
+                        className="w-full h-9 px-3 bg-surface-card border border-line rounded-xl text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand font-medium"
                       />
                     </div>
 
-                    <div>
+                    <div className="min-w-0">
                       <label className="block text-xs font-bold text-on-surface-muted mb-1">
                         Opção de Seguimento
                       </label>
                       <select
                         value={editExcessAction}
                         onChange={e => setEditExcessAction(e.target.value as StockExcessAction)}
-                        className="w-full px-3 py-1.5 bg-surface-card border border-line rounded-xl text-xs font-semibold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+                        className="w-full h-9 px-3 bg-surface-card border border-line rounded-xl text-xs font-semibold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
                       >
                         <option value="REVISAO_PARAMETROS">Revisão de Parâmetros</option>
                         <option value="PEDIDO_ACAO">Pedido de Ação</option>

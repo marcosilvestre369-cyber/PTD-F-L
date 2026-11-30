@@ -19,7 +19,7 @@ import {
   TaskQueueFullError,
   TaskAbortedError,
 } from './server/taskLimiter.ts';
-import type { Collaborator, Role } from './src/types/index.ts';
+import type { Collaborator, CollaboratorAnnualScore, Role } from './src/types/index.ts';
 
 dotenv.config();
 
@@ -108,6 +108,21 @@ function requireRole(allowedRoles: Role[]) {
     }
     next();
   };
+}
+
+function sanitizeCollaboratorForViewer(colab: Collaborator, viewerRole?: Role): Collaborator {
+  if (viewerRole === 'ADMIN') return colab;
+  const { ipaLevel: _hiddenLevel, ...safeColab } = colab;
+  return safeColab;
+}
+
+function sanitizeAnnualScoreForViewer(
+  score: CollaboratorAnnualScore | null | undefined,
+  viewerRole?: Role
+): CollaboratorAnnualScore | null | undefined {
+  if (!score || viewerRole === 'ADMIN') return score;
+  const { ipaLevel: _hiddenLevel, rawTotalPoints: _hiddenRaw, ...safeScore } = score;
+  return safeScore;
 }
 
 function limited(
@@ -200,7 +215,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
 
   return res.json({
     token,
-    user: colab,
+    user: sanitizeCollaboratorForViewer(colab, colab.role),
   });
 });
 
@@ -225,7 +240,7 @@ app.post('/api/auth/quick-switch', (req: Request, res: Response) => {
 
   return res.json({
     token,
-    user: colab,
+    user: sanitizeCollaboratorForViewer(colab, colab.role),
   });
 });
 
@@ -239,14 +254,14 @@ app.post('/api/auth/logout', authenticateToken, (req: AuthenticatedRequest, res:
 });
 
 app.get('/api/auth/me', authenticateToken, (req: AuthenticatedRequest, res: Response) => {
-  return res.json({ user: req.user });
+  return res.json({ user: sanitizeCollaboratorForViewer(req.user!, req.user!.role) });
 });
 
 // 2. Colaboradores (Gestão restrita a Administrador)
 app.get('/api/collaborators', authenticateToken, limited((req, res) => {
   // Administradores podem ver todos (inclusive inativos); colaboradores regulares veem os ativos
   const isAdmin = req.user?.role === 'ADMIN';
-  const list = storage.getCollaborators(isAdmin);
+  const list = storage.getCollaborators(isAdmin).map(c => sanitizeCollaboratorForViewer(c, req.user?.role));
   return res.json(list);
 }, { label: 'collaborators:list' }));
 
@@ -380,6 +395,16 @@ app.get('/api/tasks/performance', authenticateToken, limited((req, res) => {
     : user.mecanographicNumber;
 
   const perf = storage.getTaskPerformance(effectiveDate, targetNumber);
+  if (user.role !== 'ADMIN') {
+    return res.json({
+      ...perf,
+      annualScore: sanitizeAnnualScoreForViewer(perf.annualScore, user.role) ?? null,
+      workingCollaboratorsDaily: perf.workingCollaboratorsDaily?.map(item => ({
+        ...item,
+        annualScore: sanitizeAnnualScoreForViewer(item.annualScore, user.role)!,
+      })),
+    });
+  }
   return res.json(perf);
 }, { label: 'tasks:performance' }));
 
@@ -574,6 +599,15 @@ app.get('/api/reports/daily', authenticateToken, requireRole(['ADMIN', 'ADMIN_2'
     period,
     reportScope,
   });
+  if (req.user?.role !== 'ADMIN' && summary.collaboratorTasks) {
+    return res.json({
+      ...summary,
+      collaboratorTasks: summary.collaboratorTasks.map(item => ({
+        ...item,
+        annualScore: sanitizeAnnualScoreForViewer(item.annualScore, req.user?.role) ?? undefined,
+      })),
+    });
+  }
   return res.json(summary);
 }, { timeoutMs: 45_000, label: 'reports:daily' }));
 

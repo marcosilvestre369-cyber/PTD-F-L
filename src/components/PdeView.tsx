@@ -831,14 +831,9 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
 
               {/* 3. Dia em que Chegou */}
               <div className="space-y-1.5 bg-surface-container border border-line p-3 rounded-2xl">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-bold text-on-surface uppercase tracking-wider">
-                    Dia em que Chegou (Data de Receção) *
-                  </label>
-                  <span className="text-[10px] font-bold text-amber-ink bg-amber-tint border border-amber-border px-2 py-0.5 rounded-full">
-                    Hoje: {todayStr}
-                  </span>
-                </div>
+                <label className="block text-xs font-bold text-on-surface uppercase tracking-wider">
+                  Dia em que Chegou (Data de Receção) *
+                </label>
                 <input
                   type="date"
                   required
@@ -847,12 +842,7 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
                   className="w-full px-3 py-2 text-xs bg-surface-card border border-line rounded-xl text-on-surface font-bold focus:ring-2 focus:ring-amber-brand focus:outline-none"
                 />
 
-                {arrivalDate === todayStr ? (
-                  <p className="text-[11px] text-success-ink font-medium flex items-center gap-1.5 pt-0.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
-                    <span>Conforme as regras da secção: o artigo chegou no próprio dia ({todayStr}).</span>
-                  </p>
-                ) : (
+                {arrivalDate !== todayStr && (
                   <p className="text-[11px] text-danger-ink font-bold flex items-center gap-1.5 pt-0.5">
                     <AlertTriangle className="w-3.5 h-3.5 text-danger shrink-0" />
                     <span>Atenção: O PDE só é válido para artigos chegados no próprio dia ({todayStr}).</span>

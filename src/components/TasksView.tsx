@@ -49,7 +49,7 @@ function formatIpaNumber(val: number): string {
 
 function formatIpaTotal(val: number, showPlus = false): string {
   const normalized = Object.is(val, -0) ? 0 : val;
-  const formatted = normalized.toFixed(3).replace('.', ',');
+  const formatted = normalized.toFixed(2).replace('.', ',');
   return showPlus && normalized > 0 ? `+${formatted}` : formatted;
 }
 
@@ -822,11 +822,17 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
           {/* IPA (apenas para COLABORADOR; Admins, Admin 2 e Gestores estão isentos) */}
           {performance.annualScore?.eligible && (
             <div
-              title={`IPA ${performance.annualScore.year}: Base ${formatIpaNumber(performance.annualScore.rawTotalPoints ?? 0)} (Tarefas ${formatIpaNumber(performance.annualScore.tasksNetPoints)} · Stocks ${formatIpaNumber(performance.annualScore.stockNetPoints)} · PDE ${formatIpaNumber(performance.annualScore.pdeNetPoints)}) × Nível ${formatIpaLevelLabel(performance.annualScore.ipaLevel)}`}
+              title={
+                isAdmin
+                  ? `IPA ${performance.annualScore.year}: Base ${formatIpaNumber(performance.annualScore.rawTotalPoints ?? 0)} (Tarefas ${formatIpaNumber(performance.annualScore.tasksNetPoints)} · Stocks ${formatIpaNumber(performance.annualScore.stockNetPoints)} · PDE ${formatIpaNumber(performance.annualScore.pdeNetPoints)}) × Nível ${formatIpaLevelLabel(performance.annualScore.ipaLevel)} × 20`
+                  : `IPA ${performance.annualScore.year}`
+              }
               className="col-span-4 min-w-0 bg-surface-container text-on-surface rounded-xl border border-line p-3.5 sm:p-5 flex flex-col justify-between gap-2.5 sm:gap-3"
             >
               <span className="text-[11px] sm:text-xs font-semibold text-primary leading-tight">
-                IPA · Nível {formatIpaLevelLabel(performance.annualScore.ipaLevel)}
+                {isAdmin
+                  ? `IPA · Nível ${formatIpaLevelLabel(performance.annualScore.ipaLevel)}`
+                  : 'IPA'}
               </span>
               <div className="flex items-baseline gap-1 sm:gap-1.5 min-w-0 flex-wrap">
                 <span className="text-xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-on-surface leading-none">
@@ -1092,11 +1098,17 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                           {/* Pontuação IPA à frente da barra */}
                           <div
                             className="col-span-4 md:col-span-3 flex items-center justify-end gap-3 pl-2 border-l border-line-subtle"
-                            title={`IPA ${item.annualScore.year}: Base ${formatIpaNumber(item.annualScore.rawTotalPoints ?? 0)} (Tarefas ${formatIpaNumber(item.annualScore.tasksNetPoints)} · Stocks ${formatIpaNumber(item.annualScore.stockNetPoints)} · PDE ${formatIpaNumber(item.annualScore.pdeNetPoints)}) × Nível ${formatIpaLevelLabel(item.annualScore.ipaLevel)}`}
+                            title={
+                              isAdmin
+                                ? `IPA ${item.annualScore.year}: Base ${formatIpaNumber(item.annualScore.rawTotalPoints ?? 0)} (Tarefas ${formatIpaNumber(item.annualScore.tasksNetPoints)} · Stocks ${formatIpaNumber(item.annualScore.stockNetPoints)} · PDE ${formatIpaNumber(item.annualScore.pdeNetPoints)}) × Nível ${formatIpaLevelLabel(item.annualScore.ipaLevel)} × 20`
+                                : `IPA ${item.annualScore.year}`
+                            }
                           >
                             <div className="text-right min-w-0">
                               <div className="text-[11px] font-medium text-on-surface-subtle leading-tight">
-                                IPA · ×{formatIpaLevelLabel(item.annualScore.ipaLevel)}
+                                {isAdmin
+                                  ? `IPA · ×${formatIpaLevelLabel(item.annualScore.ipaLevel)}`
+                                  : 'IPA'}
                               </div>
                               <div
                                 className={`text-base sm:text-lg font-bold font-mono tabular-nums leading-tight ${ipaColor}`}

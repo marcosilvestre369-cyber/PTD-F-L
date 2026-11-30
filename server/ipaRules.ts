@@ -4,6 +4,7 @@ import type { DailyTask, TaskIpaPoints } from '../src/types/index.ts';
 
 export const VALID_IPA_LEVELS = [0.01, 0.02, 0.03, 0.04, 0.05] as const;
 export const DEFAULT_IPA_LEVEL = 0.01;
+export const IPA_FINAL_MULTIPLIER = 20;
 
 export function roundIpa(value: number): number {
   const rounded = Math.round((value + Number.EPSILON) * 10) / 10;
@@ -11,7 +12,7 @@ export function roundIpa(value: number): number {
 }
 
 export function roundIpaMultiplied(value: number): number {
-  const rounded = Math.round((value + Number.EPSILON) * 1000) / 1000;
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
   return rounded === 0 ? 0 : rounded;
 }
 

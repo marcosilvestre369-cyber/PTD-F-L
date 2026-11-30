@@ -471,7 +471,7 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
       const colabRows = report.collaboratorTasks.map(c => {
         const eligible = c.annualScore?.eligible;
         const rawTotal = c.annualScore?.totalPoints ?? 0;
-        const formattedIpa = (Object.is(rawTotal, -0) ? 0 : rawTotal).toFixed(3).replace('.', ',');
+        const formattedIpa = (Object.is(rawTotal, -0) ? 0 : rawTotal).toFixed(2).replace('.', ',');
         return [
           c.mecanographicNumber,
           c.name,

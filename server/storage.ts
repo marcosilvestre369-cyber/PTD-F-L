@@ -27,6 +27,7 @@ import type {
 } from '../src/types/index.ts';
 import {
   DEFAULT_IPA_LEVEL,
+  IPA_FINAL_MULTIPLIER,
   resolveTaskIpaPoints,
   roundIpa,
   roundIpaMultiplied,
@@ -3713,7 +3714,7 @@ class StorageManager {
         : DEFAULT_IPA_LEVEL;
 
     const rawTotalPoints = roundIpa(tasksNetPoints + stockNetPoints + pdeNetPoints);
-    const totalPoints = roundIpaMultiplied(rawTotalPoints * ipaLevel);
+    const totalPoints = roundIpaMultiplied(rawTotalPoints * ipaLevel * IPA_FINAL_MULTIPLIER);
 
     return {
       year,

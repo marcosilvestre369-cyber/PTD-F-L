@@ -55,7 +55,8 @@ function getStockStatusBadgeClass(status: string): string {
   return 'bg-danger-tint text-danger-ink border border-danger-border font-bold';
 }
 
-export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }) => {
+export const DailyReportView: React.FC<DailyReportViewProps> = ({ currentUser, selectedDate }) => {
+  const isAdmin = currentUser.role === 'ADMIN';
   // 1- Opção de escolher entre 4 tipos de relatório em 3 períodos temporais
   const [reportScope, setReportScope] = useState<ReportScope>('TODOS');
   const [reportPeriod, setReportPeriod] = useState<ReportPeriod>('DIA');
@@ -935,12 +936,12 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                                   <span
                                     className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-amber-tint border border-amber-border"
                                     title={
-                                      typeof c.annualScore.ipaLevel === 'number' && typeof c.annualScore.rawTotalPoints === 'number'
-                                        ? `Base ${(Object.is(c.annualScore.rawTotalPoints, -0) ? 0 : c.annualScore.rawTotalPoints).toFixed(1).replace('.', ',')} × Nível ${c.annualScore.ipaLevel.toFixed(2).replace('.', ',')}`
+                                      isAdmin && typeof c.annualScore.ipaLevel === 'number' && typeof c.annualScore.rawTotalPoints === 'number'
+                                        ? `Base ${(Object.is(c.annualScore.rawTotalPoints, -0) ? 0 : c.annualScore.rawTotalPoints).toFixed(1).replace('.', ',')} × Nível ${c.annualScore.ipaLevel.toFixed(2).replace('.', ',')} × 20`
                                         : undefined
                                     }
                                   >
-                                    {(Object.is(c.annualScore.totalPoints, -0) ? 0 : c.annualScore.totalPoints).toFixed(3).replace('.', ',')}
+                                    {(Object.is(c.annualScore.totalPoints, -0) ? 0 : c.annualScore.totalPoints).toFixed(2).replace('.', ',')}
                                   </span>
                                 </td>
                               ) : (
