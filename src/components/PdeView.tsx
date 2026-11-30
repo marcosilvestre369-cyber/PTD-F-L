@@ -4,7 +4,8 @@ import { api } from '../services/api.ts';
 import { getTodayDateString } from '../utils/date.ts';
 import { exportSinglePdeA4Pdf } from '../utils/pdfExport.ts';
 import {
-  FileText,
+  Apple,
+  Sprout,
   Plus,
   Search,
   Camera,
@@ -19,6 +20,7 @@ import {
   Download,
   Printer,
 } from 'lucide-react';
+import emptyProduceBanner from '../assets/images/fresh_produce_empty_banner_1796066675897.jpg';
 
 interface PdeViewProps {
   currentUser: Collaborator;
@@ -340,18 +342,18 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
     <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-5">
       {/* Cabeçalho da Aba PDE */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="p-2 rounded-xl bg-primary text-on-primary shadow-xs ring-1 ring-amber-brand/40">
-              <FileText className="w-5 h-5 text-amber-brand" />
-            </span>
-            <h1 className="text-xl sm:text-2xl font-black text-on-surface uppercase tracking-wide">
-              PDE · PEDIDOS DE QUALIDADE
+        <div className="flex items-start sm:items-center gap-3">
+          <span className="w-10 h-10 rounded-xl bg-primary text-on-primary flex items-center justify-center shadow-xs shrink-0">
+            <Apple className="w-5 h-5" />
+          </span>
+          <div>
+            <h1 className="text-lg sm:text-xl font-bold text-on-surface tracking-tight">
+              PDE · Pedidos de Qualidade
             </h1>
+            <p className="text-xs sm:text-sm text-on-surface-muted mt-0.5">
+              Controlo de anomalias na receção de mercadoria. Válido apenas para artigos chegados no próprio dia.
+            </p>
           </div>
-          <p className="text-xs sm:text-sm text-on-surface-muted mt-1">
-            Controlo de anomalias na receção de mercadoria. Válido apenas para artigos chegados no próprio dia.
-          </p>
         </div>
 
         {canCreate && (
@@ -364,8 +366,8 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
             }}
             className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm text-on-primary bg-primary hover:bg-primary-hover active:scale-95 transition-all shadow-xs cursor-pointer shrink-0"
           >
-            <Plus className="w-4 h-4 text-amber-brand" />
-            <span>+ NOVO PEDIDO DE PDE</span>
+            <Plus className="w-4 h-4" />
+            <span>Novo Pedido de PDE</span>
           </button>
         )}
       </div>
@@ -437,14 +439,30 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
             A carregar pedidos de PDE...
           </div>
         ) : displayPdes.length === 0 ? (
-          <div className="py-16 text-center text-on-surface-muted space-y-2">
-            <FileText className="w-10 h-10 text-amber-brand mx-auto" />
-            <p className="text-sm font-bold text-on-surface">Nenhum pedido de PDE encontrado</p>
-            {canCreate && (
-              <p className="text-xs text-on-surface-subtle">
-                Clique em "+ NOVO PEDIDO DE PDE" para registar uma anomalia de qualidade.
-              </p>
-            )}
+          <div className="py-12 px-4 text-center text-on-surface-muted space-y-3">
+            <div className="relative mx-auto w-full max-w-xs h-28 rounded-2xl overflow-hidden border border-line bg-surface-container">
+              <img
+                src={emptyProduceBanner}
+                alt="Controlo de qualidade de frutas e legumes"
+                className="w-full h-full object-cover opacity-85"
+                onError={e => {
+                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                }}
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-surface-card/70 via-transparent to-transparent flex items-end justify-center pb-2.5">
+                <span className="w-8 h-8 rounded-full bg-surface-card/90 border border-line flex items-center justify-center text-primary shadow-xs">
+                  <Sprout className="w-4 h-4" />
+                </span>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-on-surface">Nenhum pedido de PDE encontrado</p>
+              {canCreate && (
+                <p className="text-xs text-on-surface-subtle">
+                  Clique em "Novo Pedido de PDE" para registar uma anomalia de qualidade na receção.
+                </p>
+              )}
+            </div>
           </div>
         ) : (
           <div className="divide-y divide-line-subtle">
@@ -676,18 +694,23 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
       {canCreate && showCreateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
           <div className="bg-surface-card rounded-3xl border border-line shadow-xl w-full max-w-2xl my-6 overflow-hidden">
-            <div className="p-4 sm:p-6 bg-hero-bg text-hero-fg border-b-2 border-amber-brand flex items-center justify-between">
-              <div>
-                <h3 className="text-lg font-black uppercase tracking-wide text-hero-fg">
-                  NOVO PEDIDO DE PDE (QUALIDADE)
-                </h3>
-                <p className="text-xs text-hero-muted mt-0.5">
-                  Registo oficial de anomalia de receção por artigo
-                </p>
+            <div className="p-4 sm:p-5 bg-surface-container border-b border-line flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0">
+                  <Apple className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-base font-bold text-on-surface">
+                    Novo Pedido de PDE (Qualidade)
+                  </h3>
+                  <p className="text-xs text-on-surface-muted">
+                    Registo oficial de anomalia de receção por artigo
+                  </p>
+                </div>
               </div>
               <button
                 onClick={() => setShowCreateModal(false)}
-                className="p-1.5 rounded-lg text-hero-muted hover:text-hero-fg hover:bg-white/10 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-on-surface-muted hover:text-on-surface hover:bg-surface-hover transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -969,18 +992,23 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
       {resolvingPde && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
           <div className="bg-surface-card rounded-3xl border border-line shadow-xl w-full max-w-lg overflow-hidden">
-            <div className="p-4 sm:p-6 bg-hero-bg text-hero-fg border-b-2 border-amber-brand flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-black uppercase tracking-wide text-hero-fg">
-                  DECISÃO DO PEDIDO DE PDE
-                </h3>
-                <p className="text-xs text-hero-muted mt-0.5 font-mono">
-                  SKU {resolvingPde.sku} · Lote: {resolvingPde.batchNumber}
-                </p>
+            <div className="p-4 sm:p-5 bg-surface-container border-b border-line flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0">
+                  <Apple className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-base font-bold text-on-surface">
+                    Decisão do Pedido de PDE
+                  </h3>
+                  <p className="text-xs text-on-surface-muted font-mono">
+                    SKU {resolvingPde.sku} · Lote: {resolvingPde.batchNumber}
+                  </p>
+                </div>
               </div>
               <button
                 onClick={() => setResolvingPde(null)}
-                className="p-1.5 rounded-lg text-hero-muted hover:text-hero-fg hover:bg-white/10 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-on-surface-muted hover:text-on-surface hover:bg-surface-hover transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>

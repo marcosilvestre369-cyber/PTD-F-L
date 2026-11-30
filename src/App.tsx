@@ -14,6 +14,7 @@ import { StocksView } from './components/StocksView.tsx';
 import { PdeView } from './components/PdeView.tsx';
 import { DailyReportView } from './components/DailyReportView.tsx';
 import { AdminView } from './components/AdminView.tsx';
+import { Leaf } from 'lucide-react';
 
 interface AvailableDate {
   date: string;
@@ -159,7 +160,7 @@ export default function App() {
     return (
       <div className="min-h-screen bg-surface flex items-center justify-center text-on-surface-muted text-sm font-medium">
         <div className="flex items-center gap-2.5">
-          <div className="w-4 h-4 rounded-full border-2 border-line border-t-amber-brand animate-spin" />
+          <div className="w-4 h-4 rounded-full border-2 border-line border-t-primary animate-spin" />
           <span>A carregar sistema da secção...</span>
         </div>
       </div>
@@ -213,32 +214,33 @@ export default function App() {
       </main>
 
       {/* Rodapé Operacional */}
-      <footer className="border-t border-line bg-surface-card/80 backdrop-blur-md py-4">
+      <footer className="border-t border-line bg-surface-card py-4">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between text-xs text-on-surface-muted gap-2">
-          <div>
-            <span className="font-bold text-on-surface">Gestão Diária da Secção · Frutas e Legumes</span>
-            <span className="mx-2 text-line">·</span>
-            <span className="text-on-surface-subtle">Versão 1.0 (Oficial)</span>
+          <div className="flex items-center gap-1.5">
+            <Leaf className="w-3.5 h-3.5 text-primary shrink-0" />
+            <span className="font-semibold text-on-surface">Frutas e Legumes</span>
+            <span aria-hidden="true" className="text-on-surface-subtle">·</span>
+            <span>Gestão Diária da Secção</span>
           </div>
-          <div className="flex items-center gap-2 flex-wrap justify-center">
-            <span>Colaborador ativo: <strong className="text-on-surface">{currentUser.name}</strong> ({currentUser.mecanographicNumber})</span>
-            {currentUser.role === 'ADMIN' && (
-              <span className="px-1.5 py-0.5 bg-amber-tint text-amber-ink border border-amber-border rounded font-bold text-[10px]">
-                ADMIN
-              </span>
+          <div className="flex items-center gap-1.5 flex-wrap justify-center">
+            <span>
+              <strong className="font-semibold text-on-surface">{currentUser.name}</strong>{' '}
+              <span className="font-mono tabular-nums text-on-surface-subtle">({currentUser.mecanographicNumber})</span>
+            </span>
+            {currentUser.role !== 'COLABORADOR' && (
+              <>
+                <span aria-hidden="true" className="text-on-surface-subtle">·</span>
+                <span className="font-medium text-primary">
+                  {currentUser.role === 'ADMIN'
+                    ? 'Administrador'
+                    : currentUser.role === 'ADMIN_2'
+                    ? 'Administrador 2'
+                    : 'Gestor Stocks & PDE'}
+                </span>
+              </>
             )}
-            {currentUser.role === 'ADMIN_2' && (
-              <span className="px-1.5 py-0.5 bg-amber-tint text-amber-ink border border-amber-border rounded font-bold text-[10px]">
-                ADMIN 2
-              </span>
-            )}
-            {currentUser.role === 'GESTOR_STOCKS_PDE' && (
-              <span className="px-1.5 py-0.5 bg-surface-container text-on-surface border border-line rounded font-bold text-[10px]">
-                GESTOR STOCKS & PDE
-              </span>
-            )}
-            <span className="mx-1 text-line">·</span>
-            <span className="text-on-surface-subtle">Fuso: Europe/Lisbon</span>
+            <span aria-hidden="true" className="text-on-surface-subtle">·</span>
+            <span className="text-on-surface-subtle">Europe/Lisbon</span>
           </div>
         </div>
       </footer>

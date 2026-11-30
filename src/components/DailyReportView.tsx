@@ -4,10 +4,11 @@ import { api } from '../services/api.ts';
 import { formatDatePt, isDateInPast } from '../utils/date.ts';
 import { exportDailyReportPdf, exportSinglePdeA4Pdf } from '../utils/pdfExport.ts';
 import {
-  FileText,
   Download,
-  Package,
-  Layers,
+  ShoppingBasket,
+  Apple,
+  ClipboardCheck,
+  BarChart3,
   CheckCircle2,
   XCircle,
   Clock,
@@ -36,6 +37,12 @@ function formatStockStatusLabel(status: string): string {
   if (status === 'TRATADO' || status === 'RESOLVIDO') return 'Tratado';
   if (status === 'NAO_CONSIDERADO') return 'Não considerado';
   return 'Por tratar';
+}
+
+function formatExcessActionLabel(action?: string): string {
+  if (action === 'PEDIDO_ACAO') return 'Pedido de Ação';
+  if (action === 'REVISAO_PARAMETROS') return 'Revisão de Parâmetros';
+  return '—';
 }
 
 function getStockStatusBadgeClass(status: string): string {
@@ -144,10 +151,10 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {(
               [
-                { id: 'TODOS', label: 'Todos (Consolidado)', icon: Layers },
-                { id: 'STOCKS', label: 'Stocks (Excesso/Rotura)', icon: Package },
-                { id: 'PDE', label: 'PDE (Qualidade)', icon: FileText },
-                { id: 'TAREFAS', label: 'Tarefas (Desempenho)', icon: Users },
+                { id: 'TODOS', label: 'Todos (Consolidado)', icon: BarChart3 },
+                { id: 'STOCKS', label: 'Stocks (Excesso/Rotura)', icon: ShoppingBasket },
+                { id: 'PDE', label: 'PDE (Qualidade)', icon: Apple },
+                { id: 'TAREFAS', label: 'Tarefas (Desempenho)', icon: ClipboardCheck },
               ] as const
             ).map(opt => {
               const Icon = opt.icon;
@@ -163,7 +170,7 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                       : 'bg-surface-container text-on-surface-muted border-line hover:bg-surface-hover hover:text-on-surface'
                   }`}
                 >
-                  <Icon className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-amber-brand' : ''}`} />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{opt.label}</span>
                 </button>
               );
@@ -263,11 +270,11 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
             <button
               onClick={handleExportPdf}
               disabled={!report || isLoading}
-              className="flex items-center justify-center gap-1.5 px-3.5 py-1.5 bg-amber-brand hover:opacity-90 text-on-secondary rounded-xl text-xs font-bold shadow-xs hover:shadow transition-all cursor-pointer disabled:opacity-50 shrink-0 ml-auto sm:ml-0"
+              className="flex items-center justify-center gap-1.5 px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-on-primary rounded-xl text-xs font-bold shadow-xs hover:shadow transition-all cursor-pointer disabled:opacity-50 shrink-0 ml-auto sm:ml-0"
               title="Exportar Relatório em PDF A4"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>PDF A4</span>
+              <span>Exportar PDF A4</span>
             </button>
           </div>
         </div>
@@ -499,7 +506,7 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                           <th className="py-2.5 px-3.5 text-right">Caixas</th>
                           <th className="py-2.5 px-3.5">Tipo Data</th>
                           <th className="py-2.5 px-3.5">Data</th>
-                          <th className="py-2.5 px-3.5">Lote</th>
+                          <th className="py-2.5 px-3.5">Ação</th>
                           <th className="py-2.5 px-3.5">Autor</th>
                           <th className="py-2.5 px-3.5">Tratamento</th>
                           <th className="py-2.5 px-3.5">Estado</th>
@@ -533,8 +540,8 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                                   </span>
                                 )}
                               </td>
-                              <td className="py-2.5 px-3.5 font-mono text-on-surface-subtle whitespace-nowrap">
-                                {r.lot || '—'}
+                              <td className="py-2.5 px-3.5 text-on-surface font-medium whitespace-nowrap">
+                                {formatExcessActionLabel(r.excessAction)}
                               </td>
                               <td className="py-2.5 px-3.5 text-on-surface whitespace-nowrap">
                                 {r.authorName}
@@ -684,6 +691,12 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                                 <span className="font-mono text-on-surface font-bold">{r.boxes}</span> cx
                                 <span className="text-on-surface-subtle mx-1">·</span>
                                 <span>{r.dateType} {formatDatePt(r.stockDate)}</span>
+                                {r.excessAction && (
+                                  <>
+                                    <span className="text-on-surface-subtle mx-1">·</span>
+                                    <span className="text-on-surface">{formatExcessActionLabel(r.excessAction)}</span>
+                                  </>
+                                )}
                               </span>
                             ) : (
                               <span className="text-danger-ink font-bold">Revisão Parâmetros</span>
@@ -919,8 +932,15 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                               </td>
                               {c.annualScore?.eligible ? (
                                 <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-black text-amber-ink whitespace-nowrap">
-                                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-amber-tint border border-amber-border">
-                                    {(Object.is(c.annualScore.totalPoints, -0) ? 0 : c.annualScore.totalPoints).toFixed(1).replace('.', ',')}
+                                  <span
+                                    className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-amber-tint border border-amber-border"
+                                    title={
+                                      typeof c.annualScore.ipaLevel === 'number' && typeof c.annualScore.rawTotalPoints === 'number'
+                                        ? `Base ${(Object.is(c.annualScore.rawTotalPoints, -0) ? 0 : c.annualScore.rawTotalPoints).toFixed(1).replace('.', ',')} × Nível ${c.annualScore.ipaLevel.toFixed(2).replace('.', ',')}`
+                                        : undefined
+                                    }
+                                  >
+                                    {(Object.is(c.annualScore.totalPoints, -0) ? 0 : c.annualScore.totalPoints).toFixed(3).replace('.', ',')}
                                   </span>
                                 </td>
                               ) : (

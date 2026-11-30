@@ -24,7 +24,15 @@ import {
   History,
   Pencil,
   X,
+  Sprout,
 } from 'lucide-react';
+
+const IPA_LEVEL_OPTIONS = [0.01, 0.02, 0.03, 0.04, 0.05] as const;
+
+function formatIpaLevel(level?: number): string {
+  const val = typeof level === 'number' && Number.isFinite(level) ? level : 0.01;
+  return val.toFixed(2).replace('.', ',');
+}
 
 interface AdminViewProps {
   currentUser: Collaborator;
@@ -58,6 +66,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
   const [newNumber, setNewNumber] = useState('');
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<Role>('COLABORADOR');
+  const [newIpaLevel, setNewIpaLevel] = useState<number>(0.01);
+  const [savingIpaColabId, setSavingIpaColabId] = useState<string | null>(null);
   const [colabLoading, setColabLoading] = useState(false);
   const [colabError, setColabError] = useState<string | null>(null);
   const [colabSuccess, setColabSuccess] = useState<string | null>(null);
@@ -67,6 +77,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
     name: string;
     role: Role;
     status: 'ATIVO' | 'DESATIVADO';
+    ipaLevel: number;
   } | null>(null);
   const [editColabLoading, setEditColabLoading] = useState(false);
   const [editColabError, setEditColabError] = useState<string | null>(null);
@@ -152,17 +163,41 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
     setColabLoading(true);
 
     try {
-      await api.addCollaborator(newNumber.trim(), newName.trim(), newRole);
+      await api.addCollaborator(
+        newNumber.trim(),
+        newName.trim(),
+        newRole,
+        newRole === 'COLABORADOR' ? newIpaLevel : undefined
+      );
       setColabSuccess(`Colaborador ${newName.toUpperCase()} (${newNumber.trim()}) adicionado com sucesso.`);
       setNewNumber('');
       setNewName('');
       setNewRole('COLABORADOR');
+      setNewIpaLevel(0.01);
       const updated = await api.getCollaborators();
       setCollaborators(updated);
     } catch (err: any) {
       setColabError(err.message || 'Erro ao adicionar colaborador.');
     } finally {
       setColabLoading(false);
+    }
+  };
+
+  const handleChangeIpaLevel = async (c: Collaborator, nextLevel: number) => {
+    if (c.role !== 'COLABORADOR') return;
+    setColabError(null);
+    setColabSuccess(null);
+    setSavingIpaColabId(c.id);
+    try {
+      const res = await api.updateCollaboratorIpaLevel(c.id, nextLevel);
+      setCollaborators(prev =>
+        prev.map(item => (item.id === c.id ? { ...item, ipaLevel: res.collaborator.ipaLevel } : item))
+      );
+      setColabSuccess(`Nível IPA de ${c.name} atualizado para ${formatIpaLevel(nextLevel)}.`);
+    } catch (err: any) {
+      setColabError(err.message || 'Erro ao atualizar nível IPA.');
+    } finally {
+      setSavingIpaColabId(null);
     }
   };
 
@@ -245,6 +280,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
       name: c.name,
       role: c.role,
       status: c.status === 'DESATIVADO' ? 'DESATIVADO' : 'ATIVO',
+      ipaLevel: typeof c.ipaLevel === 'number' && Number.isFinite(c.ipaLevel) ? c.ipaLevel : 0.01,
     });
   };
 
@@ -262,6 +298,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
         name: editingColab.name.trim(),
         role: editingColab.role,
         status: editingColab.status,
+        ipaLevel: editingColab.role === 'COLABORADOR' ? editingColab.ipaLevel : undefined,
       });
       setColabSuccess(`Colaborador ${updatedColab.name} (Nº ${updatedColab.mecanographicNumber}) atualizado com sucesso.`);
       setEditingColab(null);
@@ -510,24 +547,25 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-line">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-xl font-extrabold text-on-surface tracking-tight uppercase">
-              ADMINISTRAÇÃO
+            <Sprout className="w-5 h-5 text-primary shrink-0" />
+            <h1 className="text-xl font-bold text-on-surface tracking-tight">
+              Administração
             </h1>
-            <span className="text-xs text-amber-ink bg-amber-tint px-2.5 py-0.5 rounded-full font-bold border border-amber-border">
-              Acesso Restrito
+            <span className="text-xs text-on-surface-subtle font-medium">
+              · Acesso Restrito
             </span>
           </div>
-          <p className="text-xs text-on-surface-muted mt-0.5">
-            Gestão de colaboradores, catálogo da secção, importação de tarefas (ptd / pts), auditoria e base de dados.
+          <p className="text-xs text-on-surface-muted mt-1">
+            Gestão de colaboradores, catálogo da secção, importação de tarefas (PTD / PTS), auditoria e base de dados.
           </p>
         </div>
 
-        {/* Indicador rápido do estado da Base de Dados */}
+        {/* Estado da Base de Dados */}
         <button
           type="button"
           onClick={() => setSubTab('basedados')}
           title="Abrir separador Base de Dados e sincronização na nuvem"
-          className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer self-start sm:self-center ${
+          className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer self-start sm:self-center whitespace-nowrap ${
             dbInfo?.status === 'CONNECTED'
               ? 'bg-success-tint text-success-ink border-success-border hover:opacity-90'
               : dbInfo
@@ -536,18 +574,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
           }`}
         >
           <Database className="w-3.5 h-3.5 shrink-0" />
-          <span
-            className={`w-2 h-2 rounded-full shrink-0 ${
-              dbInfo?.status === 'CONNECTED'
-                ? 'bg-success animate-pulse'
-                : dbInfo
-                ? 'bg-danger'
-                : 'bg-on-surface-subtle'
-            }`}
-          />
           <span>
             {dbInfo?.status === 'CONNECTED'
-              ? 'Base de Dados: Ativa & Sincronizada'
+              ? 'Base de Dados: Sincronizada'
               : dbInfo
               ? 'Base de Dados: Apenas Local'
               : 'A verificar Base de Dados...'}
@@ -556,11 +585,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
       </div>
 
       {/* Sub-navegação */}
-      <div className="inline-flex flex-wrap items-center p-1 bg-surface-container rounded-xl text-xs font-bold border border-line gap-1">
+      <div className="inline-flex flex-wrap items-center p-1 bg-surface-container rounded-xl text-xs font-semibold border border-line gap-1">
         <button
           onClick={() => setSubTab('colaboradores')}
-          className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all cursor-pointer ${
-            subTab === 'colaboradores' ? 'bg-primary text-on-primary shadow-xs' : 'text-on-surface-muted hover:text-on-surface'
+          className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            subTab === 'colaboradores' ? 'bg-primary text-on-primary' : 'text-on-surface-muted hover:text-on-surface'
           }`}
         >
           <Users className="w-3.5 h-3.5" />
@@ -569,8 +598,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
 
         <button
           onClick={() => setSubTab('catalogo')}
-          className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all cursor-pointer ${
-            subTab === 'catalogo' ? 'bg-primary text-on-primary shadow-xs' : 'text-on-surface-muted hover:text-on-surface'
+          className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            subTab === 'catalogo' ? 'bg-primary text-on-primary' : 'text-on-surface-muted hover:text-on-surface'
           }`}
         >
           <BookOpen className="w-3.5 h-3.5" />
@@ -579,18 +608,18 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
 
         <button
           onClick={() => setSubTab('importacao')}
-          className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all cursor-pointer ${
-            subTab === 'importacao' ? 'bg-primary text-on-primary shadow-xs' : 'text-on-surface-muted hover:text-on-surface'
+          className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            subTab === 'importacao' ? 'bg-primary text-on-primary' : 'text-on-surface-muted hover:text-on-surface'
           }`}
         >
           <FileSpreadsheet className="w-3.5 h-3.5" />
-          <span>Importação (ptd / pts)</span>
+          <span>Importação (PTD / PTS)</span>
         </button>
 
         <button
           onClick={() => setSubTab('auditoria')}
-          className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all cursor-pointer ${
-            subTab === 'auditoria' ? 'bg-primary text-on-primary shadow-xs' : 'text-on-surface-muted hover:text-on-surface'
+          className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            subTab === 'auditoria' ? 'bg-primary text-on-primary' : 'text-on-surface-muted hover:text-on-surface'
           }`}
         >
           <ScrollText className="w-3.5 h-3.5" />
@@ -599,8 +628,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
 
         <button
           onClick={() => setSubTab('basedados')}
-          className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all cursor-pointer ${
-            subTab === 'basedados' ? 'bg-primary text-on-primary shadow-xs' : 'text-on-surface-muted hover:text-on-surface'
+          className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            subTab === 'basedados' ? 'bg-primary text-on-primary' : 'text-on-surface-muted hover:text-on-surface'
           }`}
         >
           <Database className="w-3.5 h-3.5" />
@@ -632,7 +661,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
               <span>Adicionar Novo Colaborador à Secção</span>
             </h2>
 
-            <form onSubmit={handleAddCollaborator} className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+            <form onSubmit={handleAddCollaborator} className="grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
               <div>
                 <label className="block font-bold text-on-surface-muted mb-1">
                   Nº Mecanográfico *
@@ -642,7 +671,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                   required
                   value={newNumber}
                   onChange={e => setNewNumber(e.target.value)}
-                  className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-amber-brand font-mono"
+                  className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono"
                 />
               </div>
 
@@ -655,7 +684,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                   required
                   value={newName}
                   onChange={e => setNewName(e.target.value)}
-                  className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-amber-brand uppercase font-medium"
+                  className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 uppercase font-medium"
                 />
               </div>
 
@@ -666,20 +695,43 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                 <select
                   value={newRole}
                   onChange={e => setNewRole(e.target.value as Role)}
-                  className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-amber-brand font-semibold"
+                  className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 font-semibold"
                 >
                   <option value="COLABORADOR">Colaborador (Tarefas, Stocks e PDE)</option>
-                  <option value="GESTOR_STOCKS_PDE">Gestor Stocks & PDE (Exclusivo Stocks e PDE com decisão)</option>
+                  <option value="GESTOR_STOCKS_PDE">Gestor Stocks &amp; PDE (Exclusivo Stocks e PDE com decisão)</option>
                   <option value="ADMIN_2">Administrador 2 (Mesmos privilégios de Administrador, exceto Administração)</option>
                   <option value="ADMIN">Administrador (Gestão Global)</option>
                 </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-on-surface-muted mb-1">
+                  Nível IPA (Fator)
+                </label>
+                {newRole === 'COLABORADOR' ? (
+                  <select
+                    value={newIpaLevel}
+                    onChange={e => setNewIpaLevel(Number(e.target.value))}
+                    className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono font-semibold"
+                  >
+                    {IPA_LEVEL_OPTIONS.map(lvl => (
+                      <option key={lvl} value={lvl}>
+                        {formatIpaLevel(lvl)}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="w-full px-3 py-2 bg-surface-container/60 border border-line rounded-xl text-on-surface-subtle italic">
+                    Não aplicável
+                  </div>
+                )}
               </div>
 
               <div className="flex items-end">
                 <button
                   type="submit"
                   disabled={colabLoading || !newNumber.trim() || !newName.trim()}
-                  className="w-full py-2 bg-primary hover:bg-primary-hover disabled:bg-surface-container disabled:text-on-surface-subtle disabled:cursor-not-allowed text-on-primary font-bold rounded-xl shadow-xs transition-all cursor-pointer"
+                  className="w-full py-2 bg-primary hover:bg-primary-hover disabled:bg-surface-container disabled:text-on-surface-subtle disabled:cursor-not-allowed text-on-primary font-semibold rounded-xl transition-colors cursor-pointer"
                 >
                   {colabLoading ? 'A registar...' : 'Criar Colaborador'}
                 </button>
@@ -688,14 +740,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
           </div>
 
           {/* Tabela de Colaboradores */}
-          <div className="bg-surface-card rounded-2xl border border-line shadow-xs overflow-hidden">
-            <div className="p-4 border-b border-line flex items-center justify-between">
+          <div className="bg-surface-card rounded-xl border border-line overflow-hidden">
+            <div className="p-4 border-b border-line flex flex-col sm:flex-row sm:items-center justify-between gap-1">
               <div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface">
+                <h3 className="text-sm font-bold text-on-surface">
                   Colaboradores Registados ({collaborators.length})
                 </h3>
-                <p className="text-[11px] text-on-surface-muted">
-                  Administrador da secção: 56359 MARCO SILVESTRE.
+                <p className="text-xs text-on-surface-muted">
+                  Administrador da secção: 56359 MARCO SILVESTRE · O nível IPA (0,01 a 0,05) aplica-se apenas a Colaboradores.
                 </p>
               </div>
             </div>
@@ -707,6 +759,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                     <th className="py-2.5 px-3.5">Nº Mecanográfico</th>
                     <th className="py-2.5 px-3.5">Colaborador</th>
                     <th className="py-2.5 px-3.5">Perfil</th>
+                    <th className="py-2.5 px-3.5">Nível IPA</th>
                     <th className="py-2.5 px-3.5">Estado</th>
                     <th className="py-2.5 px-3.5 text-right">Ações de Gestão</th>
                   </tr>
@@ -714,10 +767,13 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                 <tbody className="divide-y divide-line-subtle">
                   {collaborators.map(c => {
                     const isDeactivated = c.status === 'DESATIVADO';
+                    const isColabProfile = c.role === 'COLABORADOR';
+                    const currentLevel =
+                      typeof c.ipaLevel === 'number' && Number.isFinite(c.ipaLevel) ? c.ipaLevel : 0.01;
 
                     return (
                       <tr key={c.id} className={`hover:bg-surface-container/60 transition-colors ${isDeactivated ? 'opacity-60' : ''}`}>
-                        <td className="py-2.5 px-3.5 font-mono font-bold text-on-surface">
+                        <td className="py-2.5 px-3.5 font-mono tabular-nums font-bold text-on-surface">
                           {c.mecanographicNumber}
                         </td>
                         <td className="py-2.5 px-3.5 font-semibold text-on-surface">
@@ -725,36 +781,61 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                         </td>
                         <td className="py-2.5 px-3.5">
                           <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                            className={`inline-flex items-center gap-1 text-xs font-semibold ${
                               c.role === 'ADMIN' || c.role === 'ADMIN_2'
-                                ? 'bg-amber-tint text-amber-ink border-amber-border'
+                                ? 'text-primary'
                                 : c.role === 'GESTOR_STOCKS_PDE'
-                                ? 'bg-surface-container text-on-surface border-line'
-                                : 'bg-surface-container text-on-surface-muted border-line'
+                                ? 'text-on-surface'
+                                : 'text-on-surface-muted'
                             }`}
                           >
-                            {(c.role === 'ADMIN' || c.role === 'ADMIN_2') && <Shield className="w-3 h-3 text-amber-ink" />}
-                            {c.role === 'GESTOR_STOCKS_PDE' && <Package className="w-3 h-3 text-amber-ink" />}
+                            {(c.role === 'ADMIN' || c.role === 'ADMIN_2') && <Shield className="w-3.5 h-3.5 text-primary" />}
+                            {c.role === 'GESTOR_STOCKS_PDE' && <Package className="w-3.5 h-3.5 text-primary" />}
                             <span>
                               {c.role === 'ADMIN'
-                                ? 'ADMINISTRADOR'
+                                ? 'Administrador'
                                 : c.role === 'ADMIN_2'
-                                ? 'ADMINISTRADOR 2'
+                                ? 'Administrador 2'
                                 : c.role === 'GESTOR_STOCKS_PDE'
-                                ? 'GESTOR STOCKS & PDE'
-                                : 'COLABORADOR'}
+                                ? 'Gestor Stocks & PDE'
+                                : 'Colaborador'}
                             </span>
                           </span>
                         </td>
+                        <td className="py-2.5 px-3.5 whitespace-nowrap">
+                          {isColabProfile ? (
+                            !isDeactivated ? (
+                              <select
+                                value={currentLevel}
+                                disabled={savingIpaColabId === c.id}
+                                onChange={e => handleChangeIpaLevel(c, Number(e.target.value))}
+                                title="Definir fator multiplicador IPA (0,01 a 0,05)"
+                                className="px-2 py-1 text-xs font-mono tabular-nums font-bold bg-surface-container border border-line rounded-lg text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer disabled:opacity-50"
+                              >
+                                {IPA_LEVEL_OPTIONS.map(lvl => (
+                                  <option key={lvl} value={lvl}>
+                                    × {formatIpaLevel(lvl)}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span className="font-mono tabular-nums text-on-surface-muted">
+                                × {formatIpaLevel(currentLevel)}
+                              </span>
+                            )
+                          ) : (
+                            <span className="text-[11px] text-on-surface-subtle italic">
+                              Não aplicável
+                            </span>
+                          )}
+                        </td>
                         <td className="py-2.5 px-3.5">
                           <span
-                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                              isDeactivated
-                                ? 'bg-danger-tint text-danger-ink border-danger-border'
-                                : 'bg-success-tint text-success-ink border-success-border'
+                            className={`text-xs font-semibold ${
+                              isDeactivated ? 'text-danger-ink' : 'text-success-ink'
                             }`}
                           >
-                            {c.status}
+                            {isDeactivated ? 'Desativado' : 'Ativo'}
                           </span>
                         </td>
                         <td className="py-2.5 px-3.5 text-right space-x-1.5 whitespace-nowrap">
@@ -1540,18 +1621,18 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
 
       {/* ================= MODAL EDITAR COLABORADOR ================= */}
       {editingColab && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-surface-card rounded-2xl max-w-md w-full shadow-2xl border border-line overflow-hidden">
-            <div className="bg-hero-bg px-5 py-4 text-hero-fg flex items-center justify-between border-b-2 border-amber-brand">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in">
+          <div className="bg-surface-card rounded-2xl max-w-md w-full shadow-lg border border-line overflow-hidden">
+            <div className="bg-surface-container px-5 py-4 text-on-surface flex items-center justify-between border-b border-line">
               <div className="flex items-center gap-2">
-                <Pencil className="w-4 h-4 text-amber-brand" />
+                <Pencil className="w-4 h-4 text-primary" />
                 <h3 className="text-sm font-bold tracking-tight">Editar Colaborador</h3>
               </div>
               <button
                 type="button"
                 disabled={editColabLoading}
                 onClick={() => setEditingColab(null)}
-                className="p-1 text-hero-muted hover:text-hero-fg rounded-lg transition-colors cursor-pointer"
+                className="p-1 text-on-surface-muted hover:text-on-surface rounded-lg transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1576,7 +1657,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                   onChange={e =>
                     setEditingColab(prev => (prev ? { ...prev, mecanographicNumber: e.target.value } : null))
                   }
-                  className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-amber-brand font-mono font-bold"
+                  className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono font-bold"
                 />
               </div>
 
@@ -1591,7 +1672,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                   onChange={e =>
                     setEditingColab(prev => (prev ? { ...prev, name: e.target.value } : null))
                   }
-                  className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-amber-brand uppercase font-semibold"
+                  className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 uppercase font-semibold"
                 />
               </div>
 
@@ -1605,10 +1686,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                     onChange={e =>
                       setEditingColab(prev => (prev ? { ...prev, role: e.target.value as Role } : null))
                     }
-                    className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-amber-brand font-semibold"
+                    className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 font-semibold"
                   >
                     <option value="COLABORADOR">Colaborador</option>
-                    <option value="GESTOR_STOCKS_PDE">Gestor Stocks & PDE</option>
+                    <option value="GESTOR_STOCKS_PDE">Gestor Stocks &amp; PDE</option>
                     <option value="ADMIN_2">Administrador 2</option>
                     <option value="ADMIN">Administrador</option>
                   </select>
@@ -1625,13 +1706,37 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                         prev ? { ...prev, status: e.target.value as 'ATIVO' | 'DESATIVADO' } : null
                       )
                     }
-                    className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-amber-brand font-semibold"
+                    className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 font-semibold"
                   >
                     <option value="ATIVO">ATIVO</option>
                     <option value="DESATIVADO">DESATIVADO</option>
                   </select>
                 </div>
               </div>
+
+              {editingColab.role === 'COLABORADOR' && (
+                <div>
+                  <label className="block font-bold text-on-surface-muted mb-1">
+                    Nível IPA (Fator de Multiplicação)
+                  </label>
+                  <select
+                    value={editingColab.ipaLevel}
+                    onChange={e =>
+                      setEditingColab(prev => (prev ? { ...prev, ipaLevel: Number(e.target.value) } : null))
+                    }
+                    className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono font-bold"
+                  >
+                    {IPA_LEVEL_OPTIONS.map(lvl => (
+                      <option key={lvl} value={lvl}>
+                        × {formatIpaLevel(lvl)}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-on-surface-subtle mt-1">
+                    Multiplica a pontuação IPA acumulada do colaborador (0,01 a 0,05).
+                  </p>
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-line-subtle">
                 <button

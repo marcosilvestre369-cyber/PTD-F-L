@@ -1,17 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { Collaborator, Article, StockRecord, StockType, StockStatus, StockDateType } from '../types/index.ts';
+import { Collaborator, Article, StockRecord, StockType, StockStatus, StockDateType, StockExcessAction } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { formatDatePt, isDateInPast } from '../utils/date.ts';
 import {
-  PackagePlus,
+  ShoppingBasket,
   AlertTriangle,
   CheckCircle2,
   Search,
-  Layers,
+  Sprout,
   Edit2,
   History,
   AlertCircle,
+  X,
 } from 'lucide-react';
+import emptyProduceImg from '../assets/images/fresh_produce_empty_banner_1796066675897.jpg';
 
 interface StocksViewProps {
   currentUser: Collaborator;
@@ -40,11 +42,12 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
   const [boxes, setBoxes] = useState<number | ''>(1);
   const [dateType, setDateType] = useState<StockDateType>("R's");
   const [stockDate, setStockDate] = useState(selectedDate);
-  const [lot, setLot] = useState('');
+  const [excessAction, setExcessAction] = useState<StockExcessAction>('REVISAO_PARAMETROS');
   const [observation, setObservation] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formWarning, setFormWarning] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [emptyBannerError, setEmptyBannerError] = useState(false);
 
   // Modal de Edição / Tratamento
   const [editingRecord, setEditingRecord] = useState<StockRecord | null>(null);
@@ -55,13 +58,19 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
   const [editBoxes, setEditBoxes] = useState<number | ''>('');
   const [editDateType, setEditDateType] = useState<StockDateType>("R's");
   const [editStockDate, setEditStockDate] = useState('');
-  const [editLot, setEditLot] = useState('');
+  const [editExcessAction, setEditExcessAction] = useState<StockExcessAction>('REVISAO_PARAMETROS');
   const [editObservation, setEditObservation] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
   // Histórico modal
   const [historyRecord, setHistoryRecord] = useState<StockRecord | null>(null);
+
+  const formatExcessAction = (action?: StockExcessAction) => {
+    if (action === 'PEDIDO_ACAO') return 'Pedido de Ação';
+    if (action === 'REVISAO_PARAMETROS') return 'Revisão de Parâmetros';
+    return null;
+  };
 
   const isAdmin = currentUser.role === 'ADMIN';
   const canManage = isAdmin || currentUser.role === 'ADMIN_2' || currentUser.role === 'GESTOR_STOCKS_PDE';
@@ -137,7 +146,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
     setArticleSearchQuery('');
     setBoxes(1);
     setDateType("R's");
-    setLot('');
+    setExcessAction('REVISAO_PARAMETROS');
     setObservation('');
     setError(null);
     setFormWarning(null);
@@ -176,7 +185,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
         boxes: recordType === 'EXCESSO' ? Number(boxes) : undefined,
         dateType: recordType === 'EXCESSO' ? dateType : undefined,
         stockDate: recordType === 'EXCESSO' ? stockDate : undefined,
-        lot: lot.trim() || undefined,
+        excessAction: recordType === 'EXCESSO' ? excessAction : undefined,
         observation: observation.trim() || undefined,
         needsReview: recordType === 'ROTURA' ? true : undefined,
       });
@@ -221,7 +230,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
     setEditBoxes(rec.boxes ?? '');
     setEditDateType(rec.dateType || "R's");
     setEditStockDate(rec.stockDate || '');
-    setEditLot(rec.lot || '');
+    setEditExcessAction(rec.excessAction || 'REVISAO_PARAMETROS');
     setEditObservation(rec.observation || '');
     setEditError(null);
   };
@@ -246,7 +255,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
         boxes: editingRecord.type === 'EXCESSO' && editBoxes !== '' ? Number(editBoxes) : undefined,
         dateType: editingRecord.type === 'EXCESSO' ? editDateType : undefined,
         stockDate: editingRecord.type === 'EXCESSO' ? editStockDate : undefined,
-        lot: editLot,
+        excessAction: editingRecord.type === 'EXCESSO' ? editExcessAction : undefined,
         observation: editObservation,
       });
       setEditingRecord(null);
@@ -317,20 +326,20 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
           {rec.type === 'EXCESSO' ? (
             <div className="space-y-0.5">
               <div className="font-semibold text-on-surface">
-                <span className="font-mono text-on-surface font-bold">{rec.boxes}</span> cx
+                <span className="font-mono tabular-nums text-on-surface font-bold">{rec.boxes}</span> cx
                 <span className="text-on-surface-subtle mx-1">·</span>
                 <span className={isExpired ? 'text-danger-ink font-bold' : 'text-on-surface-muted'}>
                   {rec.dateType} {formatDatePt(rec.stockDate)}
                 </span>
                 {isExpired && (
-                  <span className="ml-1 text-[10px] bg-danger-tint text-danger-ink px-1.5 py-0.5 rounded-full font-bold border border-danger-border">
-                    VENCIDA
+                  <span className="ml-1.5 text-[11px] text-danger-ink font-bold">
+                    · Vencida
                   </span>
                 )}
               </div>
-              {rec.lot && (
-                <div className="text-[11px] text-on-surface-muted">
-                  Lote: <span className="font-mono">{rec.lot}</span>
+              {formatExcessAction(rec.excessAction) && (
+                <div className="text-[11px] font-semibold text-primary">
+                  {formatExcessAction(rec.excessAction)}
                 </div>
               )}
               {rec.observation && (
@@ -430,14 +439,15 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-line">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-xl font-extrabold text-on-surface tracking-tight uppercase">
-              STOCKS
+            <ShoppingBasket className="w-5 h-5 text-primary shrink-0" />
+            <h1 className="text-xl font-bold text-on-surface tracking-tight">
+              Controlo de Stocks
             </h1>
-            <span className="text-xs text-amber-ink font-mono font-semibold">
+            <span className="text-xs text-on-surface-subtle font-medium">
               · Frutas e Legumes
             </span>
           </div>
-          <p className="text-xs text-on-surface-muted mt-0.5">
+          <p className="text-xs text-on-surface-muted mt-1">
             Registo operacional de excessos, roturas frequentes e ciclo de tratamento.
           </p>
         </div>
@@ -447,25 +457,25 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
           <div className="flex items-center gap-2">
             <button
               onClick={() => handleOpenCreate('EXCESSO')}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-primary hover:bg-primary-hover text-on-primary rounded-xl text-xs font-bold shadow-xs hover:shadow transition-all cursor-pointer"
+              className="flex items-center gap-1.5 px-4 py-2 bg-primary hover:bg-primary-hover text-on-primary rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <PackagePlus className="w-4 h-4 text-amber-brand" />
-              <span>+ Excesso de Stock</span>
+              <ShoppingBasket className="w-4 h-4" />
+              <span>Excesso de Stock</span>
             </button>
 
             <button
               onClick={() => handleOpenCreate('ROTURA')}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-danger-tint hover:bg-danger-border/40 text-danger-ink border border-danger-border rounded-xl text-xs font-bold shadow-xs hover:shadow transition-all cursor-pointer"
+              className="flex items-center gap-1.5 px-4 py-2 bg-surface-card hover:bg-danger-tint text-danger-ink border border-danger-border rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <AlertTriangle className="w-4 h-4 text-danger" />
-              <span>+ Rotura / Revisão</span>
+              <span>Rotura / Revisão</span>
             </button>
           </div>
         )}
       </div>
 
       {/* Barra de Filtros e Pesquisa Integrada */}
-      <div className="bg-surface-card/90 backdrop-blur-md rounded-2xl border border-line p-3 sm:p-4 shadow-2xs space-y-3">
+      <div className="bg-surface-card rounded-xl border border-line p-3 sm:p-4 space-y-3">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           {/* Caixa de Pesquisa */}
           <div className="relative flex-1">
@@ -544,14 +554,28 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
             A carregar registos de stock...
           </div>
         ) : dayRecords.length === 0 ? (
-          <div className="bg-surface-card rounded-2xl border border-line p-8 text-center space-y-2 shadow-xs">
-            <Layers className="w-8 h-8 text-amber-brand mx-auto" />
-            <div className="text-xs font-bold text-on-surface">
-              Sem ocorrências de stock registadas para {formatDatePt(selectedDate)}
+          <div className="bg-surface-card rounded-xl border border-line overflow-hidden grid grid-cols-1 sm:grid-cols-12 items-center">
+            <div className="sm:col-span-5 h-32 sm:h-40 bg-surface-container relative overflow-hidden flex items-center justify-center">
+              {!emptyBannerError ? (
+                <img
+                  src={emptyProduceImg}
+                  alt="Produtos frescos da secção"
+                  referrerPolicy="no-referrer"
+                  onError={() => setEmptyBannerError(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Sprout className="w-10 h-10 text-primary" />
+              )}
             </div>
-            <p className="text-[11px] text-on-surface-muted max-w-sm mx-auto">
-              Utilize os botões acima para registar excesso de stock em caixas ou sinalizar artigos em rotura frequente.
-            </p>
+            <div className="sm:col-span-7 p-6 text-left space-y-1.5">
+              <div className="text-sm font-bold text-on-surface">
+                Sem ocorrências de stock para {formatDatePt(selectedDate)}
+              </div>
+              <p className="text-xs text-on-surface-muted max-w-md leading-relaxed">
+                Utilize as ações acima para registar excesso de stock em caixas ou sinalizar artigos em rotura frequente.
+              </p>
+            </div>
           </div>
         ) : (
           <div className="bg-surface-card rounded-2xl border border-line shadow-xs overflow-hidden">
@@ -620,24 +644,26 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
 
       {/* Modal de Criação de Registo de Stock */}
       {canCreate && isCreateModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface-card rounded-2xl shadow-xl border border-line max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b-2 border-amber-brand flex items-center justify-between bg-hero-bg text-hero-fg">
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-card rounded-2xl shadow-lg border border-line max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-line flex items-center justify-between bg-surface-container text-on-surface">
               <div>
-                <h2 className="text-base font-bold text-hero-fg tracking-tight">
+                <h2 className="text-base font-bold text-on-surface tracking-tight">
                   {recordType === 'EXCESSO' ? 'Registar Excesso de Stock' : 'Sinalizar Rotura Frequente'}
                 </h2>
-                <p className="text-xs text-hero-muted">
+                <p className="text-xs text-on-surface-muted">
                   {recordType === 'EXCESSO'
                     ? 'Registo diário de caixas em excesso com data R\'s ou Validade.'
                     : 'Registo de artigos em rotura que exigem revisão de parâmetros de encomenda.'}
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setIsCreateModalOpen(false)}
-                className="text-hero-muted hover:text-hero-fg text-base cursor-pointer px-2 py-1"
+                className="p-1.5 text-on-surface-muted hover:text-on-surface rounded-lg cursor-pointer"
+                aria-label="Fechar"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -841,15 +867,33 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-on-surface mb-1">
-                      Lote (Facultativo)
+                    <label className="block text-xs font-bold text-on-surface mb-1.5">
+                      Opção de Seguimento *
                     </label>
-                    <input
-                      type="text"
-                      value={lot}
-                      onChange={e => setLot(e.target.value)}
-                      className="w-full px-3 py-2 bg-surface-card border border-line rounded-xl text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand font-mono"
-                    />
+                    <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface-card rounded-xl border border-line">
+                      <button
+                        type="button"
+                        onClick={() => setExcessAction('REVISAO_PARAMETROS')}
+                        className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          excessAction === 'REVISAO_PARAMETROS'
+                            ? 'bg-primary text-on-primary'
+                            : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-container'
+                        }`}
+                      >
+                        Revisão de Parâmetros
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExcessAction('PEDIDO_ACAO')}
+                        className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          excessAction === 'PEDIDO_ACAO'
+                            ? 'bg-primary text-on-primary'
+                            : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-container'
+                        }`}
+                      >
+                        Pedido de Ação
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -912,22 +956,24 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
 
       {/* Modal de Edição e Tratamento de Stock */}
       {editingRecord && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface-card rounded-2xl shadow-xl border border-line max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b-2 border-amber-brand flex items-center justify-between bg-hero-bg text-hero-fg">
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-card rounded-2xl shadow-lg border border-line max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-line flex items-center justify-between bg-surface-container text-on-surface">
               <div>
-                <h2 className="text-base font-bold text-hero-fg tracking-tight">
+                <h2 className="text-base font-bold text-on-surface tracking-tight">
                   {canManage ? 'Gerir e Tratar Registo de Stock' : 'Corrigir o Meu Registo'}
                 </h2>
-                <p className="text-xs text-hero-muted">
+                <p className="text-xs text-on-surface-muted">
                   [{editingRecord.articleSku}] {editingRecord.articleDescription}
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setEditingRecord(null)}
-                className="text-hero-muted hover:text-hero-fg text-base cursor-pointer px-2 py-1"
+                className="p-1.5 text-on-surface-muted hover:text-on-surface rounded-lg cursor-pointer"
+                aria-label="Fechar"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -1047,14 +1093,16 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
 
                     <div>
                       <label className="block text-xs font-bold text-on-surface-muted mb-1">
-                        Lote
+                        Opção de Seguimento
                       </label>
-                      <input
-                        type="text"
-                        value={editLot}
-                        onChange={e => setEditLot(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-surface-card border border-line rounded-xl text-xs font-mono text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand"
-                      />
+                      <select
+                        value={editExcessAction}
+                        onChange={e => setEditExcessAction(e.target.value as StockExcessAction)}
+                        className="w-full px-3 py-1.5 bg-surface-card border border-line rounded-xl text-xs font-semibold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+                      >
+                        <option value="REVISAO_PARAMETROS">Revisão de Parâmetros</option>
+                        <option value="PEDIDO_ACAO">Pedido de Ação</option>
+                      </select>
                     </div>
                   </div>
                 </div>

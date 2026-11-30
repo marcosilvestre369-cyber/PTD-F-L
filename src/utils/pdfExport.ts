@@ -9,6 +9,12 @@ function formatStockStatusPt(status: string): string {
   return 'Por tratar';
 }
 
+function formatExcessActionPt(action?: string): string {
+  if (action === 'PEDIDO_ACAO') return 'Pedido de Ação';
+  if (action === 'REVISAO_PARAMETROS') return 'Revisão de Parâmetros';
+  return '-';
+}
+
 function formatPdeStatusPt(status: string, upper = false): string {
   const label =
     status === 'RESOLVIDO'
@@ -44,20 +50,20 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
   const mainTitle = scopeTitles[scope] || 'RELATÓRIO OPERACIONAL CONSOLIDADO';
   const periodText = report.periodLabel || formatDatePt(report.reportDate);
 
-  // Cabeçalho principal Compras premium (#2A2A2A e #C2A878)
-  doc.setFillColor(42, 42, 42);
+  // Cabeçalho principal Comida fresca verde (#2F8F3A e #A8D672)
+  doc.setFillColor(47, 143, 58);
   doc.rect(0, 0, pageWidth, 27, 'F');
-  doc.setFillColor(194, 168, 120);
-  doc.rect(0, 27, pageWidth, 1.2, 'F');
+  doc.setFillColor(168, 214, 114);
+  doc.rect(0, 27, pageWidth, 1.4, 'F');
 
-  doc.setTextColor(250, 247, 242);
+  doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
   doc.text(mainTitle, margin, 12);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
-  doc.setTextColor(218, 218, 212);
+  doc.setTextColor(239, 248, 232);
   doc.text(`Secção: ${report.sectionName}   |   Período (${period}): ${periodText}`, margin, 18);
   doc.text(`Gerado em: ${formatDateTimePt(report.generatedAt)}   |   Formato: A4 Norma Operacional`, margin, 23);
 
@@ -89,18 +95,18 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
 
     cards.forEach((card, index) => {
       const x = margin + index * (cardWidth + 3);
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(203, 213, 225);
+      doc.setFillColor(239, 248, 232);
+      doc.setDrawColor(196, 224, 196);
       doc.roundedRect(x, currentY, cardWidth, cardHeight, 1.5, 1.5, 'FD');
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.5);
-      doc.setTextColor(100, 116, 139);
+      doc.setTextColor(69, 102, 70);
       doc.text(card.title, x + 2.5, currentY + 4.5);
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
-      doc.setTextColor(15, 23, 42);
+      doc.setTextColor(30, 58, 31);
       doc.text(card.value, x + 2.5, currentY + 11);
     });
 
@@ -118,18 +124,18 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
 
     cards.forEach((card, index) => {
       const x = margin + index * (cardWidth + 3);
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(203, 213, 225);
+      doc.setFillColor(239, 248, 232);
+      doc.setDrawColor(196, 224, 196);
       doc.roundedRect(x, currentY, cardWidth, cardHeight, 1.5, 1.5, 'FD');
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7);
-      doc.setTextColor(100, 116, 139);
+      doc.setTextColor(69, 102, 70);
       doc.text(card.title, x + 3, currentY + 4.5);
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9);
-      doc.setTextColor(15, 23, 42);
+      doc.setTextColor(30, 58, 31);
       doc.text(card.value, x + 3, currentY + 11);
     });
 
@@ -156,18 +162,18 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
 
     cards.forEach((card, index) => {
       const x = margin + index * (cardWidth + 3);
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(203, 213, 225);
+      doc.setFillColor(239, 248, 232);
+      doc.setDrawColor(196, 224, 196);
       doc.roundedRect(x, currentY, cardWidth, cardHeight, 1.5, 1.5, 'FD');
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.5);
-      doc.setTextColor(100, 116, 139);
+      doc.setTextColor(69, 102, 70);
       doc.text(card.title, x + 2.5, currentY + 4.5);
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
-      doc.setTextColor(15, 23, 42);
+      doc.setTextColor(30, 58, 31);
       doc.text(card.value, x + 2.5, currentY + 11);
     });
 
@@ -195,39 +201,39 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
         `${r.boxes ?? '-'} cx`,
         r.dateType || '-',
         formatDatePt(r.stockDate),
-        r.lot || '-',
+        formatExcessActionPt(r.excessAction),
         r.authorName,
         formatDatePt(r.treatmentDate),
         formatStockStatusPt(r.status),
       ]);
 
-      // Total largura colunas = 16+44+14+14+16+14+22+22+20 = 182mm (ajustado exatamente ao A4 com margens 14/14mm)
+      // Total largura colunas = 15+38+13+14+16+24+22+20+20 = 182mm (ajustado ao A4)
       autoTable(doc, {
         startY: currentY,
-        head: [['SKU', 'Artigo', 'Caixas', 'Tipo Data', 'Data', 'Lote', 'Autor', 'Tratamento', 'Estado']],
+        head: [['SKU', 'Artigo', 'Caixas', 'Tipo Data', 'Data', 'Ação', 'Autor', 'Tratamento', 'Estado']],
         body: excessRows,
         theme: 'grid',
         styles: {
           fontSize: 7,
           cellPadding: 1.5,
-          textColor: [51, 65, 85],
-          lineColor: [226, 232, 240],
+          textColor: [30, 58, 31],
+          lineColor: [212, 231, 212],
           overflow: 'linebreak',
         },
         headStyles: {
-          fillColor: [30, 41, 59],
+          fillColor: [30, 58, 31],
           textColor: [255, 255, 255],
           fontStyle: 'bold',
         },
         columnStyles: {
-          0: { cellWidth: 16 },
-          1: { cellWidth: 44 },
-          2: { cellWidth: 14, halign: 'right' },
+          0: { cellWidth: 15 },
+          1: { cellWidth: 38 },
+          2: { cellWidth: 13, halign: 'right' },
           3: { cellWidth: 14 },
           4: { cellWidth: 16 },
-          5: { cellWidth: 14 },
+          5: { cellWidth: 24 },
           6: { cellWidth: 22 },
-          7: { cellWidth: 22 },
+          7: { cellWidth: 20 },
           8: { cellWidth: 20 },
         },
         margin: { left: margin, right: margin },
@@ -274,12 +280,12 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
         styles: {
           fontSize: 7,
           cellPadding: 1.5,
-          textColor: [51, 65, 85],
-          lineColor: [226, 232, 240],
+          textColor: [30, 58, 31],
+          lineColor: [212, 231, 212],
           overflow: 'linebreak',
         },
         headStyles: {
-          fillColor: [30, 41, 59],
+          fillColor: [30, 58, 31],
           textColor: [255, 255, 255],
           fontStyle: 'bold',
         },
@@ -407,13 +413,13 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
         styles: {
           fontSize: 7,
           cellPadding: 1.5,
-          textColor: [51, 65, 85],
-          lineColor: [226, 232, 240],
+          textColor: [30, 58, 31],
+          lineColor: [212, 231, 212],
           overflow: 'linebreak',
         },
         headStyles: {
-          fillColor: [38, 38, 38],
-          textColor: [249, 249, 248],
+          fillColor: [47, 143, 58],
+          textColor: [255, 255, 255],
           fontStyle: 'bold',
         },
         columnStyles: {
@@ -465,7 +471,7 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
       const colabRows = report.collaboratorTasks.map(c => {
         const eligible = c.annualScore?.eligible;
         const rawTotal = c.annualScore?.totalPoints ?? 0;
-        const formattedIpa = (Object.is(rawTotal, -0) ? 0 : rawTotal).toFixed(1).replace('.', ',');
+        const formattedIpa = (Object.is(rawTotal, -0) ? 0 : rawTotal).toFixed(3).replace('.', ',');
         return [
           c.mecanographicNumber,
           c.name,
@@ -496,12 +502,12 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
         styles: {
           fontSize: 7,
           cellPadding: 1.5,
-          textColor: [51, 65, 85],
-          lineColor: [226, 232, 240],
+          textColor: [30, 58, 31],
+          lineColor: [212, 231, 212],
         },
         headStyles: {
-          fillColor: [42, 42, 42],
-          textColor: [250, 247, 242],
+          fillColor: [47, 143, 58],
+          textColor: [255, 255, 255],
           fontStyle: 'bold',
         },
         columnStyles: {
@@ -559,20 +565,20 @@ export function exportSinglePdeA4Pdf(pde: PdeRequest) {
   const margin = 14;
   const usableWidth = pageWidth - margin * 2; // 182mm
 
-  // Cabeçalho da Ficha de Não Conformidade PDE (Compras premium #2A2A2A e #C2A878)
-  doc.setFillColor(42, 42, 42);
+  // Cabeçalho da Ficha de Não Conformidade PDE (Comida fresca verde #2F8F3A e #A8D672)
+  doc.setFillColor(47, 143, 58);
   doc.rect(0, 0, pageWidth, 25, 'F');
-  doc.setFillColor(194, 168, 120);
-  doc.rect(0, 25, pageWidth, 1.2, 'F');
+  doc.setFillColor(168, 214, 114);
+  doc.rect(0, 25, pageWidth, 1.4, 'F');
 
-  doc.setTextColor(250, 247, 242);
+  doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.text('PEDIDO DE QUALIDADE · PDE (FICHA DE NÃO CONFORMIDADE)', margin, 11);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
-  doc.setTextColor(218, 218, 212);
+  doc.setTextColor(239, 248, 232);
   doc.text(`Secção: Frutas e Legumes   |   ID: ${pde.id}   |   Estado: ${formatPdeStatusPt(pde.status, true)}`, margin, 18);
   doc.text(`Data de Emissão: ${formatDateTimePt(new Date().toISOString())}`, margin, 22.5);
 
@@ -600,16 +606,16 @@ export function exportSinglePdeA4Pdf(pde: PdeRequest) {
     styles: {
       fontSize: 8.5,
       cellPadding: 2.2,
-      textColor: [30, 41, 59],
-      lineColor: [203, 213, 225],
+      textColor: [30, 58, 31],
+      lineColor: [212, 231, 212],
     },
     headStyles: {
-      fillColor: [30, 41, 59],
+      fillColor: [30, 58, 31],
       textColor: [255, 255, 255],
       fontStyle: 'bold',
     },
     columnStyles: {
-      0: { cellWidth: 50, fontStyle: 'bold', fillColor: [248, 250, 252] },
+      0: { cellWidth: 50, fontStyle: 'bold', fillColor: [239, 248, 232] },
       1: { cellWidth: 132 },
     },
     margin: { left: margin, right: margin },

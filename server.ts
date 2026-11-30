@@ -251,8 +251,14 @@ app.get('/api/collaborators', authenticateToken, limited((req, res) => {
 }, { label: 'collaborators:list' }));
 
 app.post('/api/collaborators', authenticateToken, requireRole(['ADMIN']), limited((req, res) => {
-  const { mecanographicNumber, name, role } = req.body;
-  const result = storage.addCollaborator(mecanographicNumber, name, role || 'COLABORADOR', req.user!);
+  const { mecanographicNumber, name, role, ipaLevel } = req.body;
+  const result = storage.addCollaborator(
+    mecanographicNumber,
+    name,
+    role || 'COLABORADOR',
+    req.user!,
+    ipaLevel
+  );
   if (!result.success) {
     return res.status(400).json({ error: result.error });
   }
@@ -260,10 +266,10 @@ app.post('/api/collaborators', authenticateToken, requireRole(['ADMIN']), limite
 }, { label: 'collaborators:create' }));
 
 app.patch('/api/collaborators/:id', authenticateToken, requireRole(['ADMIN']), limited((req, res) => {
-  const { mecanographicNumber, name, role, status } = req.body;
+  const { mecanographicNumber, name, role, status, ipaLevel } = req.body;
   const result = storage.updateCollaborator(
     req.params.id,
-    { mecanographicNumber, name, role, status },
+    { mecanographicNumber, name, role, status, ipaLevel },
     req.user!
   );
   if (!result.success) {
@@ -271,6 +277,15 @@ app.patch('/api/collaborators/:id', authenticateToken, requireRole(['ADMIN']), l
   }
   return res.json(result.collaborator);
 }, { label: 'collaborators:update' }));
+
+app.patch('/api/collaborators/:id/ipa-level', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
+  const { ipaLevel } = req.body;
+  const result = await storage.updateCollaboratorIpaLevel(req.params.id, ipaLevel, req.user!);
+  if (!result.success) {
+    return res.status(400).json({ error: result.error });
+  }
+  return res.json({ success: true, collaborator: result.collaborator });
+}, { label: 'collaborators:ipa-level' }));
 
 app.patch('/api/collaborators/:id/deactivate', authenticateToken, requireRole(['ADMIN']), limited((req, res) => {
   const result = storage.deactivateCollaborator(req.params.id, req.user!);

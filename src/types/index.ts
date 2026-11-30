@@ -8,6 +8,7 @@ export interface Collaborator {
   name: string;
   role: Role;
   status: CollaboratorStatus;
+  ipaLevel?: number; // Nível de multiplicação IPA (0.01 a 0.05), aplicável apenas a COLABORADOR
   pin?: string; // Armazenado no servidor (hash ou PIN individual)
   createdAt: string;
   updatedAt: string;
@@ -96,6 +97,7 @@ export interface Article {
 export type StockType = 'EXCESSO' | 'ROTURA';
 export type StockStatus = 'POR_TRATAR' | 'TRATADO' | 'NAO_CONSIDERADO';
 export type StockDateType = "R's" | "Validade";
+export type StockExcessAction = 'REVISAO_PARAMETROS' | 'PEDIDO_ACAO';
 
 export interface StockHistoryEntry {
   timestamp: string;
@@ -122,7 +124,8 @@ export interface StockRecord {
   boxes?: number; // Caixas inteiras > 0
   dateType?: StockDateType; // "R's" ou "Validade"
   stockDate?: string; // YYYY-MM-DD
-  lot?: string;
+  excessAction?: StockExcessAction; // Revisão de Parâmetros ou Pedido de Ação
+  lot?: string; // Legado (não utilizado em novos registos de excesso)
   // Campos de rotura/revisão
   needsReview?: boolean;
   // Observação geral
@@ -217,6 +220,8 @@ export interface CollaboratorAnnualScore {
   pdeResolvedCount: number;
   pdeResolvedPoints: number;
   pdeNetPoints: number;
+  ipaLevel?: number;
+  rawTotalPoints?: number;
   totalPoints: number;
 }
 

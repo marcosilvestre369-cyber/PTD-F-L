@@ -7,6 +7,7 @@ import type {
   MealSchedule,
   StockRecord,
   StockStatus,
+  StockExcessAction,
   ImportRecord,
   AuditLog,
   TaskStatus,
@@ -25,8 +26,11 @@ import type {
   TaskPerformanceResponse,
 } from '../src/types/index.ts';
 import {
+  DEFAULT_IPA_LEVEL,
   resolveTaskIpaPoints,
   roundIpa,
+  roundIpaMultiplied,
+  sanitizeIpaLevel,
   sanitizeTaskIpaPoints,
 } from './ipaRules.ts';
 import {
@@ -1412,7 +1416,8 @@ class StorageManager {
     mecanographicNumber: string,
     name: string,
     role: Role,
-    author: Collaborator
+    author: Collaborator,
+    ipaLevelRaw?: number
   ): { success: boolean; error?: string; collaborator?: Collaborator } {
     const numClean = mecanographicNumber.trim();
     if (!numClean) {
@@ -1427,18 +1432,34 @@ class StorageManager {
       return { success: false, error: `Número mecanográfico ${numClean} já se encontra registado (${exists.name}).` };
     }
 
+    let resolvedIpaLevel: number | undefined = undefined;
+    if (role === 'COLABORADOR') {
+      const sanitized = sanitizeIpaLevel(ipaLevelRaw);
+      if (!sanitized.valid) {
+        return { success: false, error: sanitized.error };
+      }
+      resolvedIpaLevel = sanitized.value ?? DEFAULT_IPA_LEVEL;
+    }
+
     const newColab: Collaborator = {
       id: `colab-${numClean}-${Date.now()}`,
       mecanographicNumber: numClean,
       name: name.trim().toUpperCase(),
       role,
       status: 'ATIVO',
+      ...(role === 'COLABORADOR' ? { ipaLevel: resolvedIpaLevel } : {}),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
 
     this.store.collaborators.push(newColab);
-    this.logAudit(author.mecanographicNumber, author.name, 'ADICIONAR_COLABORADOR', 'Colaborador', `Adicionado ${newColab.name} (${newColab.mecanographicNumber}) como ${newColab.role}`);
+    this.logAudit(
+      author.mecanographicNumber,
+      author.name,
+      'ADICIONAR_COLABORADOR',
+      'Colaborador',
+      `Adicionado ${newColab.name} (${newColab.mecanographicNumber}) como ${newColab.role}${role === 'COLABORADOR' ? ` · Nível IPA ${resolvedIpaLevel?.toFixed(2)}` : ''}`
+    );
     this.save();
     syncDocument('collaborators', newColab.id, newColab);
     return { success: true, collaborator: newColab };
@@ -1451,6 +1472,7 @@ class StorageManager {
       name?: string;
       role?: Role;
       status?: 'ATIVO' | 'DESATIVADO';
+      ipaLevel?: number;
     },
     author: Collaborator
   ): { success: boolean; error?: string; collaborator?: Collaborator } {
@@ -1517,11 +1539,33 @@ class StorageManager {
     const oldName = target.name;
     const oldRole = target.role;
     const oldStatus = target.status;
+    const oldIpaLevel = target.ipaLevel;
+
+    let nextIpaLevel: number | undefined = undefined;
+    if (nextRole === 'COLABORADOR') {
+      if (updates.ipaLevel !== undefined) {
+        const sanitized = sanitizeIpaLevel(updates.ipaLevel);
+        if (!sanitized.valid) {
+          return { success: false, error: sanitized.error };
+        }
+        nextIpaLevel = sanitized.value ?? DEFAULT_IPA_LEVEL;
+      } else {
+        const existingSanitized = sanitizeIpaLevel(target.ipaLevel);
+        nextIpaLevel = existingSanitized.valid && existingSanitized.value !== undefined
+          ? existingSanitized.value
+          : DEFAULT_IPA_LEVEL;
+      }
+    }
 
     target.mecanographicNumber = nextNumber;
     target.name = nextName;
     target.role = nextRole;
     target.status = nextStatus;
+    if (nextRole === 'COLABORADOR') {
+      target.ipaLevel = nextIpaLevel;
+    } else {
+      delete target.ipaLevel;
+    }
     target.updatedAt = new Date().toISOString();
 
     // Propagar alterações de número ou nome pelos registos associados
@@ -1592,6 +1636,9 @@ class StorageManager {
     if (oldName !== nextName) changes.push(`Nome "${oldName}" -> "${nextName}"`);
     if (oldRole !== nextRole) changes.push(`Perfil ${oldRole} -> ${nextRole}`);
     if (oldStatus !== nextStatus) changes.push(`Estado ${oldStatus} -> ${nextStatus}`);
+    if (oldIpaLevel !== target.ipaLevel) {
+      changes.push(`Nível IPA ${oldIpaLevel ?? '—'} -> ${target.ipaLevel ?? '—'}`);
+    }
 
     this.logAudit(
       author.mecanographicNumber,
@@ -1678,11 +1725,61 @@ class StorageManager {
     }
 
     target.role = newRole;
+    if (newRole === 'COLABORADOR') {
+      const existingSanitized = sanitizeIpaLevel(target.ipaLevel);
+      target.ipaLevel = existingSanitized.valid && existingSanitized.value !== undefined
+        ? existingSanitized.value
+        : DEFAULT_IPA_LEVEL;
+    } else {
+      delete target.ipaLevel;
+    }
     target.updatedAt = new Date().toISOString();
     this.logAudit(author.mecanographicNumber, author.name, 'ALTERAR_PERFIL', 'Colaborador', `Perfil de ${target.name} (${target.mecanographicNumber}) alterado para ${newRole}`);
     this.save();
     syncDocument('collaborators', target.id, target);
     return { success: true };
+  }
+
+  public async updateCollaboratorIpaLevel(
+    id: string,
+    ipaLevelRaw: unknown,
+    author: Collaborator
+  ): Promise<{ success: boolean; error?: string; collaborator?: Collaborator }> {
+    const target = this.store.collaborators.find(c => c.id === id);
+    if (!target) {
+      return { success: false, error: 'Colaborador não encontrado.' };
+    }
+    if (target.role !== 'COLABORADOR') {
+      return {
+        success: false,
+        error: 'O nível IPA só é aplicável a perfis de Colaborador.',
+      };
+    }
+
+    const sanitized = sanitizeIpaLevel(ipaLevelRaw);
+    if (!sanitized.valid || sanitized.value === undefined) {
+      return {
+        success: false,
+        error: sanitized.error || 'O nível IPA deve situar-se entre 0,01 e 0,05.',
+      };
+    }
+
+    const previous = target.ipaLevel ?? DEFAULT_IPA_LEVEL;
+    target.ipaLevel = sanitized.value;
+    target.updatedAt = new Date().toISOString();
+
+    this.logAudit(
+      author.mecanographicNumber,
+      author.name,
+      'ALTERAR_NIVEL_IPA',
+      'Colaborador',
+      `Nível IPA de ${target.name} (${target.mecanographicNumber}) alterado de ${previous.toFixed(2)} para ${sanitized.value.toFixed(2)}`
+    );
+    this.save();
+    await this.waitBrieflyForFirestore(
+      this.persistToFirestore('collaborators', target.id, target)
+    );
+    return { success: true, collaborator: target };
   }
 
   public registerSuccessfulLogin(mecanographicNumber: string) {
@@ -2106,6 +2203,7 @@ class StorageManager {
       boxes?: number;
       dateType?: "R's" | "Validade";
       stockDate?: string;
+      excessAction?: StockExcessAction;
       lot?: string;
       observation?: string;
       needsReview?: boolean;
@@ -2131,6 +2229,7 @@ class StorageManager {
     }
 
     let warning: string | undefined;
+    let resolvedExcessAction: StockExcessAction | undefined = undefined;
 
     if (payload.type === 'EXCESSO') {
       if (payload.boxes === undefined || payload.boxes === null || !Number.isInteger(payload.boxes) || payload.boxes <= 0) {
@@ -2142,6 +2241,17 @@ class StorageManager {
       if (!payload.stockDate) {
         return { success: false, error: `Data de ${payload.dateType} é obrigatória.` };
       }
+      if (
+        payload.excessAction !== undefined &&
+        payload.excessAction !== 'REVISAO_PARAMETROS' &&
+        payload.excessAction !== 'PEDIDO_ACAO'
+      ) {
+        return {
+          success: false,
+          error: 'Opção inválida. Selecione "Revisão de Parâmetros" ou "Pedido de Ação".',
+        };
+      }
+      resolvedExcessAction = payload.excessAction || 'REVISAO_PARAMETROS';
 
       const existing = this.store.stocks.find(
         s =>
@@ -2152,9 +2262,12 @@ class StorageManager {
           s.stockDate === payload.stockDate
       );
       if (existing) {
-        warning = 'Já existe um registo deste artigo para a mesma data e lote/validade. O novo registo foi gravado com contexto independente.';
+        warning = 'Já existe um registo deste artigo para a mesma data/validade. O novo registo foi gravado com contexto independente.';
       }
     }
+
+    const excessActionLabel =
+      resolvedExcessAction === 'PEDIDO_ACAO' ? 'Pedido de Ação' : 'Revisão de Parâmetros';
 
     const now = new Date().toISOString();
     const newRecord: StockRecord = {
@@ -2174,7 +2287,7 @@ class StorageManager {
       boxes: payload.type === 'EXCESSO' ? payload.boxes : undefined,
       dateType: payload.type === 'EXCESSO' ? payload.dateType : undefined,
       stockDate: payload.type === 'EXCESSO' ? payload.stockDate : undefined,
-      lot: payload.lot?.trim() || undefined,
+      excessAction: payload.type === 'EXCESSO' ? resolvedExcessAction : undefined,
       needsReview: payload.type === 'ROTURA' ? true : undefined,
       observation: payload.observation?.trim() || undefined,
       history: [
@@ -2182,7 +2295,7 @@ class StorageManager {
           timestamp: now,
           authorName: author.name,
           action: 'CRIAÇÃO',
-          details: `Registo criado por ${author.name}: ${payload.type === 'EXCESSO' ? `${payload.boxes} cx, ${payload.dateType} ${payload.stockDate}` : 'Revisão de parâmetros requerida'}`,
+          details: `Registo criado por ${author.name}: ${payload.type === 'EXCESSO' ? `${payload.boxes} cx, ${payload.dateType} ${payload.stockDate}, ${excessActionLabel}` : 'Revisão de parâmetros requerida'}`,
         },
       ],
     };
@@ -2193,7 +2306,7 @@ class StorageManager {
       author.name,
       'CRIAR_STOCK',
       'Stock',
-      `Registo de ${newRecord.type} para [${newRecord.articleSku}] ${newRecord.articleDescription}`
+      `Registo de ${newRecord.type} para [${newRecord.articleSku}] ${newRecord.articleDescription}${payload.type === 'EXCESSO' ? ` (${excessActionLabel})` : ''}`
     );
 
     // Notificar Administradores (Admin / Admin 2) e Gestores de Stocks & PDE sobre o novo registo de stock
@@ -2213,7 +2326,7 @@ class StorageManager {
         senderName: author.name,
         category: 'STOCK',
         title: newRecord.type === 'EXCESSO' ? 'Novo Registo de Excesso (Stock)' : 'Novo Registo de Rotura (Stock)',
-        message: `${author.name} registou [${newRecord.articleSku}] ${newRecord.articleDescription}${newRecord.boxes ? ` (${newRecord.boxes} cx)` : ''} em ${newRecord.registrationDate}.`,
+        message: `${author.name} registou [${newRecord.articleSku}] ${newRecord.articleDescription}${newRecord.boxes ? ` (${newRecord.boxes} cx · ${excessActionLabel})` : ''} em ${newRecord.registrationDate}.`,
         stockId: newRecord.id,
         date: newRecord.registrationDate,
         createdAt: now,
@@ -2243,6 +2356,7 @@ class StorageManager {
       boxes?: number;
       dateType?: "R's" | "Validade";
       stockDate?: string;
+      excessAction?: StockExcessAction;
       lot?: string;
       observation?: string;
     },
@@ -2328,6 +2442,21 @@ class StorageManager {
     if (payload.stockDate !== undefined && record.type === 'EXCESSO') {
       changes.push(`Data: ${record.stockDate} -> ${payload.stockDate}`);
       record.stockDate = payload.stockDate;
+    }
+
+    if (payload.excessAction !== undefined && record.type === 'EXCESSO') {
+      if (payload.excessAction !== 'REVISAO_PARAMETROS' && payload.excessAction !== 'PEDIDO_ACAO') {
+        return {
+          success: false,
+          error: 'Opção inválida. Selecione "Revisão de Parâmetros" ou "Pedido de Ação".',
+        };
+      }
+      if (payload.excessAction !== record.excessAction) {
+        const formatAction = (a?: StockExcessAction) =>
+          a === 'PEDIDO_ACAO' ? 'Pedido de Ação' : a === 'REVISAO_PARAMETROS' ? 'Revisão de Parâmetros' : '—';
+        changes.push(`Ação: ${formatAction(record.excessAction)} -> ${formatAction(payload.excessAction)}`);
+        record.excessAction = payload.excessAction;
+      }
     }
 
     if (payload.lot !== undefined) {
@@ -3542,7 +3671,7 @@ class StorageManager {
         weeklyOver95Points
     );
 
-    // 4.5: Excesso de stock ou rotura/revisão (+0,1 registo, +0,2 tratado, -0,1 não considerado) — a partir de 23/11/2026
+    // 4.5 / Regra 7: Excesso de stock ou rotura/revisão (+0,1 registo, +0,1 tratado, -0,1 não considerado) — a partir de 23/11/2026
     const yearStocks = (this.store.stocks || []).filter(s => {
       if (s.type !== 'EXCESSO' && s.type !== 'ROTURA') return false;
       if (s.authorNumber !== mecanographicNumber) return false;
@@ -3555,7 +3684,7 @@ class StorageManager {
     const stockTreatedCount = yearStocks.filter(
       s => s.status === 'TRATADO' || (s.status as string) === 'RESOLVIDO'
     ).length;
-    const stockTreatedPoints = roundIpa(stockTreatedCount * 0.2);
+    const stockTreatedPoints = roundIpa(stockTreatedCount * 0.1);
     const stockNotConsideredCount = yearStocks.filter(
       s => s.status === 'NAO_CONSIDERADO'
     ).length;
@@ -3564,7 +3693,7 @@ class StorageManager {
       stockAddedPoints + stockTreatedPoints + stockNotConsideredPoints
     );
 
-    // 4.6: Pedido de PDE (+0,3 pontos registo, +0,6 pontos se resolvido) — a partir de 23/11/2026
+    // 4.6 / Regra 8: Pedido de PDE (+0,2 pontos registo, +0,5 pontos se resolvido) — a partir de 23/11/2026
     const yearPdes = (this.store.pdes || []).filter(p => {
       if (p.submittedByNumber !== mecanographicNumber) return false;
       if (p.submittedAt && p.submittedAt < OFFICIAL_LAUNCH_CUTOFF_ISO) return false;
@@ -3572,12 +3701,19 @@ class StorageManager {
       return dateRef.startsWith(yearPrefix) && dateRef >= OFFICIAL_LAUNCH_DATE;
     });
     const pdeAddedCount = yearPdes.length;
-    const pdeAddedPoints = roundIpa(pdeAddedCount * 0.3);
+    const pdeAddedPoints = roundIpa(pdeAddedCount * 0.2);
     const pdeResolvedCount = yearPdes.filter(p => p.status === 'RESOLVIDO').length;
-    const pdeResolvedPoints = roundIpa(pdeResolvedCount * 0.6);
+    const pdeResolvedPoints = roundIpa(pdeResolvedCount * 0.5);
     const pdeNetPoints = roundIpa(pdeAddedPoints + pdeResolvedPoints);
 
-    const totalPoints = roundIpa(tasksNetPoints + stockNetPoints + pdeNetPoints);
+    const sanitizedLevel = sanitizeIpaLevel(colab?.ipaLevel);
+    const ipaLevel =
+      sanitizedLevel.valid && sanitizedLevel.value !== undefined
+        ? sanitizedLevel.value
+        : DEFAULT_IPA_LEVEL;
+
+    const rawTotalPoints = roundIpa(tasksNetPoints + stockNetPoints + pdeNetPoints);
+    const totalPoints = roundIpaMultiplied(rawTotalPoints * ipaLevel);
 
     return {
       year,
@@ -3607,6 +3743,8 @@ class StorageManager {
       pdeResolvedCount,
       pdeResolvedPoints,
       pdeNetPoints,
+      ipaLevel,
+      rawTotalPoints,
       totalPoints,
     };
   }

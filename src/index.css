@@ -1,15 +1,15 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Compras premium — Paleta Claro & Escuro semântica */
+/* Comida fresca verde — Paleta Claro & Escuro semântica */
 :root {
   color-scheme: light;
 
-  --background: #FAF7F2;
-  --surface: #E9E1D3;
-  --primary: #2A2A2A;
-  --accent: #C2A878;
-  --text: #0F0F0F;
+  --background: #FFFFFF;
+  --surface: #EFF8E8;
+  --primary: #2F8F3A;
+  --accent: #A8D672;
+  --text: #1E3A1F;
   --success: #16A34A;
   --warning: #D97706;
   --error: #DC2626;
@@ -18,26 +18,26 @@
   --color-surface: var(--background);
   --color-surface-card: #FFFFFF;
   --color-surface-container: var(--surface);
-  --color-surface-hover: #DFD5C3;
+  --color-surface-hover: #E3F2D8;
 
   --color-primary: var(--primary);
-  --color-primary-hover: #1A1A1A;
-  --color-on-primary: #FAF7F2;
+  --color-primary-hover: #24732E;
+  --color-on-primary: #FFFFFF;
 
   --color-secondary: var(--accent);
-  --color-on-secondary: #0F0F0F;
+  --color-on-secondary: #1E3A1F;
 
   --color-on-surface: var(--text);
-  --color-on-surface-muted: #524C42;
-  --color-on-surface-subtle: #6E6659;
+  --color-on-surface-muted: #466347;
+  --color-on-surface-subtle: #5E7B5F;
 
-  --color-line: #D8CEBD;
-  --color-line-subtle: #EAE3D5;
+  --color-line: #D4E5CB;
+  --color-line-subtle: #E6F1DF;
 
   --color-amber-brand: var(--accent);
-  --color-amber-tint: #F4EDE0;
-  --color-amber-border: #D9C6A3;
-  --color-amber-ink: #7A6032;
+  --color-amber-tint: #EFF8E8;
+  --color-amber-border: #C2DFAA;
+  --color-amber-ink: #25722E;
 
   --color-warning: var(--warning);
   --color-info: var(--info);
@@ -52,81 +52,81 @@
   --color-success: var(--success);
   --color-success-hover: #15803D;
   --color-on-success: #FFFFFF;
-  --color-success-tint: #F0FDF4;
-  --color-success-border: #BBF7D0;
-  --color-success-ink: #15803D;
+  --color-success-tint: #EFF8E8;
+  --color-success-border: #B7E0B9;
+  --color-success-ink: #1E6E28;
 
-  --color-hero-bg: #2A2A2A;
-  --color-hero-fg: #FAF7F2;
-  --color-hero-muted: #CFC5B4;
+  --color-hero-bg: #1F5E27;
+  --color-hero-fg: #FFFFFF;
+  --color-hero-muted: #D4ECD1;
 }
 
 .dark {
   color-scheme: dark;
 
-  --background: #161616;
-  --surface: #242424;
-  --primary: #E8E8E8;
-  --accent: #BFA980;
-  --text: #EEEEEE;
+  --background: #111811;
+  --surface: #1D271D;
+  --primary: #6DBA71;
+  --accent: #ACD481;
+  --text: #DFF6DF;
   --success: #4ADE80;
   --warning: #FBBF24;
   --error: #F87171;
   --info: #60A5FA;
 
   --color-surface: var(--background);
-  --color-surface-card: #1D1D1D;
+  --color-surface-card: #162016;
   --color-surface-container: var(--surface);
-  --color-surface-hover: #2E2D2A;
+  --color-surface-hover: #243324;
 
   --color-primary: var(--primary);
-  --color-primary-hover: #FFFFFF;
-  --color-on-primary: #161616;
+  --color-primary-hover: #82C986;
+  --color-on-primary: #0E1A0F;
 
   --color-secondary: var(--accent);
-  --color-on-secondary: #161616;
+  --color-on-secondary: #111811;
 
   --color-on-surface: var(--text);
-  --color-on-surface-muted: #ABA59B;
-  --color-on-surface-subtle: #8C867C;
+  --color-on-surface-muted: #A3C4A4;
+  --color-on-surface-subtle: #7F9F80;
 
-  --color-line: #34322E;
-  --color-line-subtle: #292724;
+  --color-line: #2A3B2B;
+  --color-line-subtle: #202E21;
 
   --color-amber-brand: var(--accent);
-  --color-amber-tint: #2B251B;
-  --color-amber-border: #5E4E34;
-  --color-amber-ink: #DFC9A1;
+  --color-amber-tint: #1E2E1E;
+  --color-amber-border: #375639;
+  --color-amber-ink: #ACD481;
 
   --color-warning: var(--warning);
   --color-info: var(--info);
 
   --color-danger: var(--error);
   --color-danger-hover: #EF4444;
-  --color-on-danger: #161616;
-  --color-danger-tint: #2D1717;
-  --color-danger-border: #7F2929;
+  --color-on-danger: #111811;
+  --color-danger-tint: #2B1717;
+  --color-danger-border: #6F2A2A;
   --color-danger-ink: #FCA5A5;
 
   --color-success: var(--success);
   --color-success-hover: #22C55E;
-  --color-on-success: #161616;
-  --color-success-tint: #14261B;
-  --color-success-border: #265337;
+  --color-on-success: #0E1A0F;
+  --color-success-tint: #152818;
+  --color-success-border: #2B5932;
   --color-success-ink: #86EFAC;
 
-  --color-hero-bg: #1F1F1E;
-  --color-hero-fg: #EEEEEE;
-  --color-hero-muted: #ABA59B;
+  --color-hero-bg: #172618;
+  --color-hero-fg: #DFF6DF;
+  --color-hero-muted: #A3C4A4;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not(.light) {
-    --background: #161616;
-    --surface: #242424;
-    --primary: #E8E8E8;
-    --accent: #BFA980;
-    --text: #EEEEEE;
+    --background: #111811;
+    --surface: #1D271D;
+    --primary: #6DBA71;
+    --accent: #ACD481;
+    --text: #DFF6DF;
     --success: #4ADE80;
     --warning: #FBBF24;
     --error: #F87171;
@@ -194,19 +194,15 @@ body {
   font-family: var(--font-sans);
   background-color: var(--color-surface);
   color: var(--color-on-surface);
-  background-image: radial-gradient(at 0% 0%, rgba(194, 168, 120, 0.08) 0px, transparent 48%),
-                    radial-gradient(at 100% 100%, rgba(42, 42, 42, 0.04) 0px, transparent 52%);
-  background-attachment: fixed;
   min-height: 100vh;
   transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 .dark body {
-  background-image: radial-gradient(at 0% 0%, rgba(191, 169, 128, 0.06) 0px, transparent 48%),
-                    radial-gradient(at 100% 100%, rgba(232, 232, 232, 0.03) 0px, transparent 52%);
+  letter-spacing: 0.005em;
 }
 
-/* Scrollbar refinada Compras premium */
+/* Scrollbar simples Comida fresca verde */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -219,5 +215,5 @@ body {
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--color-amber-brand);
+  background: var(--color-primary);
 }

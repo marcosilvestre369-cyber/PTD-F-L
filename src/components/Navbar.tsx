@@ -1,7 +1,23 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Collaborator, InAppNotification } from '../types/index.ts';
 import { api } from '../services/api.ts';
-import { Calendar, User, LogOut, ShieldCheck, Bell, X, Package, ClipboardList, CheckCheck, Sun, Moon } from 'lucide-react';
+import {
+  Calendar,
+  User,
+  LogOut,
+  ShieldCheck,
+  Bell,
+  X,
+  ShoppingBasket,
+  Apple,
+  ClipboardCheck,
+  BarChart3,
+  CheckCheck,
+  Sun,
+  Moon,
+  Sprout,
+} from 'lucide-react';
+import brandIconImg from '../assets/images/fresh_produce_brand_icon_1796066674915.jpg';
 
 interface AvailableDate {
   date: string;
@@ -39,6 +55,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   const isManagerBell = isAnyAdmin || isGestorStocksPde;
   const canViewTasks = currentUser.role !== 'GESTOR_STOCKS_PDE';
 
+  const [brandImgError, setBrandImgError] = useState(false);
+
   // Notificações na App
   const [notifications, setNotifications] = useState<InAppNotification[]>([]);
   const [toastNotif, setToastNotif] = useState<InAppNotification | null>(null);
@@ -58,7 +76,6 @@ export const Navbar: React.FC<NavbarProps> = ({
     try {
       const list = await api.getNotifications(signal);
       lastFetchAtRef.current = Date.now();
-      // Detetar se há nova notificação que não existia previamente
       if (previousNotifIdsRef.current.size > 0) {
         const newlyAdded = list.find(n => !n.read && !previousNotifIdsRef.current.has(n.id));
         if (newlyAdded) {
@@ -87,7 +104,6 @@ export const Navbar: React.FC<NavbarProps> = ({
     const controller = new AbortController();
     fetchNotifications(true, controller.signal);
 
-    // Polling moderado (30s) e pausado quando o separador está oculto
     const interval = window.setInterval(() => {
       if (!document.hidden) {
         fetchNotifications(false);
@@ -152,8 +168,6 @@ export const Navbar: React.FC<NavbarProps> = ({
     }
   };
 
-  // Colaborador: não abre janela nenhuma; direciona diretamente para a nova tarefa e desmarca a notificação.
-  // Admin / Gestor Stocks & PDE: abre a lista de novas entradas de Stocks e PDE adicionadas pelos colaboradores.
   const handleBellClick = async () => {
     if (isManagerBell) {
       setIsNotifOpen(prev => !prev);
@@ -169,14 +183,12 @@ export const Navbar: React.FC<NavbarProps> = ({
     }
   };
 
-  // Agrupar datas por semana para organização clara no seletor
   const weeksMap = availableDates.reduce<Record<string, AvailableDate[]>>((acc, item) => {
     if (!acc[item.week]) acc[item.week] = [];
     acc[item.week].push(item);
     return acc;
   }, {});
 
-  // Função auxiliar para abreviar os rótulos de data em dispositivos móveis
   const formatShortDate = (label: string, date: string) => {
     const parts = date.split('-');
     const dayMonth = parts.length === 3 ? `${parts[2]}/${parts[1]}` : date;
@@ -200,104 +212,79 @@ export const Navbar: React.FC<NavbarProps> = ({
     return 'Ver Tarefa →';
   };
 
+  const navItems: Array<{
+    id: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'admin';
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    visible: boolean;
+  }> = [
+    { id: 'tarefas', label: 'Tarefas', icon: ClipboardCheck, visible: canViewTasks },
+    { id: 'stocks', label: 'Stocks', icon: ShoppingBasket, visible: true },
+    { id: 'pde', label: 'PDE', icon: Apple, visible: true },
+    { id: 'relatorio', label: 'Relatórios', icon: BarChart3, visible: isAnyAdmin },
+    { id: 'admin', label: 'Administração', icon: ShieldCheck, visible: isAdmin },
+  ];
+
+  const visibleNavItems = navItems.filter(item => item.visible);
+
   return (
     <>
-      <header className="sticky top-0 z-30 bg-surface-card/90 backdrop-blur-md border-b border-line shadow-2xs max-w-full overflow-hidden">
-        <div className="max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between gap-1.5 sm:gap-3 h-16">
-            {/* Logo / Marca - Compacto em ecrãs móveis */}
-            <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-              <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center text-on-primary font-black text-xs sm:text-sm tracking-tight shadow-xs shrink-0 ring-1 ring-amber-brand/50">
-                FL
+      <header className="sticky top-0 z-30 bg-surface-card/95 backdrop-blur-md border-b border-line max-w-full overflow-hidden">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+          <div className="flex items-center justify-between gap-2 sm:gap-4 h-16">
+            {/* Marca — Secção Frutas e Legumes */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-surface-container border border-line flex items-center justify-center overflow-hidden shrink-0">
+                {!brandImgError ? (
+                  <img
+                    src={brandIconImg}
+                    alt="Frutas e Legumes"
+                    referrerPolicy="no-referrer"
+                    onError={() => setBrandImgError(true)}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <Sprout className="w-5 h-5 text-primary" />
+                )}
               </div>
-              <div className="flex flex-col">
-                <span className="text-xs sm:text-base font-extrabold text-on-surface tracking-tight leading-tight">
-                  <span className="inline sm:hidden">F&L</span>
-                  <span className="hidden sm:inline">Frutas e Legumes</span>
-                </span>
-                <span className="text-[11px] text-on-surface-muted font-medium hidden sm:inline">
-                  Gestão Diária da Secção
-                </span>
-              </div>
+              <span className="text-sm sm:text-base font-bold text-on-surface tracking-tight whitespace-nowrap shrink-0">
+                <span className="inline sm:hidden">F&amp;L</span>
+                <span className="hidden sm:inline">Frutas e Legumes</span>
+              </span>
             </div>
 
-            {/* Abas Principais em LETRA MAIÚSCULA E NEGRITO */}
-            <nav className="hidden md:flex items-center gap-1 bg-surface-container p-1 rounded-xl border border-line">
-              {canViewTasks && (
-                <button
-                  onClick={() => onTabChange('tarefas')}
-                  className={`px-3 py-1.5 rounded-lg transition-all text-xs lg:text-sm font-bold uppercase tracking-wider cursor-pointer ${
-                    activeTab === 'tarefas'
-                      ? 'bg-primary text-on-primary shadow-xs'
-                      : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-card/80'
-                  }`}
-                >
-                  TAREFAS
-                </button>
-              )}
-
-              <button
-                onClick={() => onTabChange('stocks')}
-                className={`px-3 py-1.5 rounded-lg transition-all text-xs lg:text-sm font-bold uppercase tracking-wider cursor-pointer ${
-                  activeTab === 'stocks'
-                    ? 'bg-primary text-on-primary shadow-xs'
-                    : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-card/80'
-                }`}
-              >
-                STOCKS
-              </button>
-
-              {/* Nova Aba PDE (Pedidos de Qualidade) */}
-              <button
-                onClick={() => onTabChange('pde')}
-                className={`px-3 py-1.5 rounded-lg transition-all text-xs lg:text-sm font-bold uppercase tracking-wider cursor-pointer ${
-                  activeTab === 'pde'
-                    ? 'bg-primary text-on-primary shadow-xs'
-                    : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-card/80'
-                }`}
-              >
-                PDE
-              </button>
-
-              {/* Aba RELATÓRIOS: visível para Administrador e Administrador 2 */}
-              {isAnyAdmin && (
-                <button
-                  onClick={() => onTabChange('relatorio')}
-                  className={`px-3 py-1.5 rounded-lg transition-all text-xs lg:text-sm font-bold uppercase tracking-wider cursor-pointer ${
-                    activeTab === 'relatorio'
-                      ? 'bg-primary text-on-primary shadow-xs'
-                      : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-card/80'
-                  }`}
-                >
-                  RELATÓRIOS
-                </button>
-              )}
-
-              {/* Aba ADMINISTRAÇÃO: estritamente visível apenas para administradores */}
-              {isAdmin && (
-                <button
-                  onClick={() => onTabChange('admin')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all text-xs lg:text-sm font-bold uppercase tracking-wider cursor-pointer ${
-                    activeTab === 'admin'
-                      ? 'bg-primary text-on-primary shadow-xs'
-                      : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-card/80'
-                  }`}
-                >
-                  <ShieldCheck className={`w-4 h-4 ${activeTab === 'admin' ? 'text-amber-brand' : 'text-amber-ink'}`} />
-                  <span>ADMINISTRAÇÃO</span>
-                </button>
-              )}
+            {/* Navegação Principal — Desktop */}
+            <nav className="hidden md:flex items-center gap-1" aria-label="Navegação principal">
+              {visibleNavItems.map(item => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onTabChange(item.id)}
+                    className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs lg:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isActive
+                        ? 'bg-primary text-on-primary'
+                        : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-container'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
             </nav>
 
-            {/* Zona de Ações: Seletor Abreviado de Data, Perfil, Tema, Notificações e Sair */}
-            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-              {/* Seletor compacto e abreviado no telemóvel */}
-              <div className="flex items-center gap-1 sm:gap-1.5 bg-surface-container border border-line shadow-2xs rounded-lg px-2 py-1.5 sm:px-2.5 sm:py-1.5 text-xs text-on-surface focus-within:ring-2 focus-within:ring-amber-brand focus-within:border-transparent transition-all max-w-[116px] sm:max-w-none">
-                <Calendar className="w-3.5 h-3.5 text-amber-ink shrink-0" />
+            {/* Zona de Ações: Data, Perfil, Tema, Notificações, Sair */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {/* Seletor de Data */}
+              <div className="flex items-center gap-1.5 bg-surface-container border border-line rounded-lg px-2 py-1.5 text-xs text-on-surface focus-within:ring-2 focus-within:ring-primary/40 transition-colors max-w-[118px] sm:max-w-none">
+                <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
                 <select
                   value={selectedDate}
                   onChange={e => onDateChange(e.target.value)}
-                  className="bg-transparent border-none text-on-surface text-[11px] sm:text-xs font-bold focus:outline-none cursor-pointer pr-0.5 truncate max-w-[82px] sm:max-w-none"
+                  className="bg-transparent border-none text-on-surface text-[11px] sm:text-xs font-semibold focus:outline-none cursor-pointer pr-0.5 truncate max-w-[82px] sm:max-w-none font-mono tabular-nums"
                   title="Apenas dias das tarefas da semana adicionada"
                 >
                   {Object.keys(weeksMap).length > 0 ? (
@@ -316,18 +303,18 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </select>
               </div>
 
-              {/* Info do Colaborador Ativo */}
-              <div className="hidden lg:flex items-center gap-2 pl-2 border-l border-line text-xs">
-                <div className="w-7 h-7 rounded-full bg-amber-tint border border-amber-border flex items-center justify-center text-amber-ink font-semibold">
+              {/* Perfil Ativo */}
+              <div className="hidden lg:flex items-center gap-2 pl-2.5 ml-0.5 border-l border-line text-xs">
+                <div className="w-7 h-7 rounded-full bg-surface-container border border-line flex items-center justify-center text-primary">
                   <User className="w-3.5 h-3.5" />
                 </div>
-                <div className="flex flex-col text-left">
-                  <span className="font-bold text-on-surface truncate max-w-[140px]">
+                <div className="flex flex-col text-left leading-tight">
+                  <span className="font-semibold text-on-surface truncate max-w-[132px]">
                     {currentUser.name}
                   </span>
-                  <span className="text-[11px] text-on-surface-muted font-mono">
-                    Nº {currentUser.mecanographicNumber}{' '}
-                    {isAdmin ? '· Admin' : isAdmin2 ? '· Admin 2' : isGestorStocksPde ? '· Gestor Stocks & PDE' : ''}
+                  <span className="text-[11px] text-on-surface-subtle font-mono tabular-nums">
+                    Nº {currentUser.mecanographicNumber}
+                    {isAdmin ? ' · Admin' : isAdmin2 ? ' · Admin 2' : isGestorStocksPde ? ' · Gestor' : ''}
                   </span>
                 </div>
               </div>
@@ -338,16 +325,16 @@ export const Navbar: React.FC<NavbarProps> = ({
                 onClick={onToggleTheme}
                 title={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
                 aria-label={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
-                className="p-1.5 sm:p-2 rounded-xl transition-colors cursor-pointer border border-line bg-surface-container text-on-surface-muted hover:text-on-surface hover:bg-surface-hover shadow-2xs flex items-center justify-center shrink-0 active:scale-95"
+                className="p-2 rounded-lg transition-colors cursor-pointer border border-line bg-surface-card text-on-surface-muted hover:text-on-surface hover:bg-surface-container flex items-center justify-center shrink-0"
               >
                 {theme === 'dark' ? (
-                  <Sun className="w-4 h-4 text-amber-brand" />
+                  <Sun className="w-4 h-4 text-primary" />
                 ) : (
                   <Moon className="w-4 h-4" />
                 )}
               </button>
 
-              {/* Botão de Notificações */}
+              {/* Notificações */}
               <button
                 type="button"
                 onClick={handleBellClick}
@@ -360,111 +347,75 @@ export const Navbar: React.FC<NavbarProps> = ({
                     ? `${unreadCount} nova(s) tarefa(s) atribuída(s) - clique para abrir`
                     : 'Notificações de tarefas'
                 }
-                className={`relative p-1.5 sm:p-2 rounded-xl transition-colors cursor-pointer border shadow-2xs flex items-center justify-center shrink-0 active:scale-95 ${
+                className={`relative p-2 rounded-lg transition-colors cursor-pointer border flex items-center justify-center shrink-0 ${
                   isNotifOpen
-                    ? 'bg-amber-tint border-amber-border text-amber-ink'
-                    : 'bg-surface-container border-line text-on-surface-muted hover:text-on-surface hover:bg-surface-hover'
+                    ? 'bg-surface-container border-primary text-primary'
+                    : 'bg-surface-card border-line text-on-surface-muted hover:text-on-surface hover:bg-surface-container'
                 }`}
               >
                 <Bell className="w-4 h-4" />
                 {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 bg-danger text-on-danger font-extrabold text-[10px] w-4 h-4 rounded-full flex items-center justify-center animate-pulse border border-surface-card shadow-xs">
+                  <span className="absolute -top-1 -right-1 bg-danger text-on-danger font-bold text-[10px] min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center border border-surface-card font-mono tabular-nums">
                     {unreadCount > 9 ? '9+' : unreadCount}
                   </span>
                 )}
               </button>
 
-              {/* Terminar Sessão */}
+              {/* Sair */}
               <button
+                type="button"
                 onClick={onLogout}
                 title="Terminar sessão"
-                className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-danger-ink bg-danger-tint hover:bg-danger-border/40 border border-danger-border rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-2xs active:scale-95"
+                className="flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-on-surface-muted hover:text-danger-ink hover:bg-danger-tint border border-line hover:border-danger-border rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5 shrink-0" />
-                <span className="inline text-[11px] sm:text-xs">Sair</span>
+                <span className="hidden sm:inline">Sair</span>
               </button>
             </div>
           </div>
 
-          {/* Mobile Navigation bar com abas MAIÚSCULAS E NEGRITO */}
-          <div className="md:hidden flex items-center justify-around py-2 border-t border-line-subtle overflow-x-auto text-xs gap-1">
-            {canViewTasks && (
-              <button
-                onClick={() => onTabChange('tarefas')}
-                className={`px-3 py-1.5 rounded-lg font-bold uppercase tracking-wider whitespace-nowrap cursor-pointer transition-colors ${
-                  activeTab === 'tarefas'
-                    ? 'bg-primary text-on-primary shadow-xs'
-                    : 'text-on-surface-muted hover:text-on-surface'
-                }`}
-              >
-                TAREFAS
-              </button>
-            )}
-            <button
-              onClick={() => onTabChange('stocks')}
-              className={`px-3 py-1.5 rounded-lg font-bold uppercase tracking-wider whitespace-nowrap cursor-pointer transition-colors ${
-                activeTab === 'stocks'
-                  ? 'bg-primary text-on-primary shadow-xs'
-                  : 'text-on-surface-muted hover:text-on-surface'
-              }`}
-            >
-              STOCKS
-            </button>
-            <button
-              onClick={() => onTabChange('pde')}
-              className={`px-3 py-1.5 rounded-lg font-bold uppercase tracking-wider whitespace-nowrap cursor-pointer transition-colors ${
-                activeTab === 'pde'
-                  ? 'bg-primary text-on-primary shadow-xs'
-                  : 'text-on-surface-muted hover:text-on-surface'
-              }`}
-            >
-              PDE
-            </button>
-            {isAnyAdmin && (
-              <button
-                onClick={() => onTabChange('relatorio')}
-                className={`px-3 py-1.5 rounded-lg font-bold uppercase tracking-wider whitespace-nowrap cursor-pointer transition-colors ${
-                  activeTab === 'relatorio'
-                    ? 'bg-primary text-on-primary shadow-xs'
-                    : 'text-on-surface-muted hover:text-on-surface'
-                }`}
-              >
-                RELATÓRIOS
-              </button>
-            )}
-            {isAdmin && (
-              <button
-                onClick={() => onTabChange('admin')}
-                className={`px-3 py-1.5 rounded-lg font-bold uppercase tracking-wider whitespace-nowrap cursor-pointer transition-colors ${
-                  activeTab === 'admin'
-                    ? 'bg-primary text-on-primary shadow-xs'
-                    : 'text-on-surface-muted hover:text-on-surface'
-                }`}
-              >
-                ADMINISTRAÇÃO
-              </button>
-            )}
+          {/* Navegação Mobile */}
+          <div className="md:hidden flex items-center justify-around py-1.5 border-t border-line-subtle overflow-x-auto text-xs gap-1">
+            {visibleNavItems.map(item => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onTabChange(item.id)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    isActive
+                      ? 'bg-primary text-on-primary'
+                      : 'text-on-surface-muted hover:text-on-surface'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </header>
 
-      {/* Painel de Notificações de Stocks e PDE para Administrador e Gestor de Stocks & PDE */}
+      {/* Painel de Notificações de Stocks e PDE */}
       {isManagerBell && isNotifOpen && (
         <>
           <div
-            className="fixed inset-0 z-40 bg-black/40"
+            className="fixed inset-0 z-40 bg-black/35"
             onClick={() => setIsNotifOpen(false)}
           />
-          <div className="fixed top-16 left-2 right-2 sm:left-auto sm:right-6 sm:w-96 z-50 bg-surface-card border border-line rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[75vh]">
+          <div className="fixed top-16 left-2 right-2 sm:left-auto sm:right-6 sm:w-96 z-50 bg-surface-card border border-line rounded-xl shadow-lg overflow-hidden flex flex-col max-h-[75vh]">
             <div className="px-4 py-3 bg-surface-container border-b border-line flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <Bell className="w-4 h-4 text-amber-ink shrink-0" />
-                <span className="text-xs font-extrabold uppercase tracking-wider text-on-surface truncate">
-                  Notificações Stocks & PDE
+                <Bell className="w-4 h-4 text-primary shrink-0" />
+                <span className="text-xs font-bold text-on-surface truncate">
+                  Notificações · Stocks e PDE
                 </span>
                 {unreadCount > 0 && (
-                  <span className="px-1.5 py-0.5 text-[10px] font-extrabold bg-danger text-on-danger rounded-full">
-                    {unreadCount}
+                  <span className="text-[11px] font-mono tabular-nums font-bold text-danger-ink">
+                    ({unreadCount})
                   </span>
                 )}
               </div>
@@ -473,7 +424,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <button
                     type="button"
                     onClick={handleMarkAllRead}
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-ink hover:text-on-surface cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline cursor-pointer"
                     title="Marcar todas como lidas"
                   >
                     <CheckCheck className="w-3.5 h-3.5" />
@@ -505,41 +456,30 @@ export const Navbar: React.FC<NavbarProps> = ({
                       type="button"
                       onClick={() => handleOpenNotification(n)}
                       className={`w-full text-left p-3.5 transition-colors hover:bg-surface-container cursor-pointer flex items-start gap-3 ${
-                        !n.read ? 'bg-amber-tint/40' : 'bg-surface-card'
+                        !n.read ? 'bg-surface-container/60' : 'bg-surface-card'
                       }`}
                     >
                       <div
-                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border ${
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
                           isStock
-                            ? 'bg-amber-tint border-amber-border text-amber-ink'
+                            ? 'bg-surface-container border-line text-primary'
                             : 'bg-danger-tint border-danger-border text-danger-ink'
                         }`}
                       >
                         {isStock ? (
-                          <Package className="w-4 h-4" />
+                          <ShoppingBasket className="w-4 h-4" />
                         ) : (
-                          <ClipboardList className="w-4 h-4" />
+                          <Apple className="w-4 h-4" />
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
-                              isStock
-                                ? 'bg-amber-tint text-amber-ink border-amber-border'
-                                : 'bg-danger-tint text-danger-ink border-danger-border'
-                            }`}
-                          >
-                            {isStock ? 'STOCK' : 'PDE'}
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-on-surface-subtle">
+                          <span className={`font-semibold ${isStock ? 'text-primary' : 'text-danger-ink'}`}>
+                            {isStock ? 'Stocks' : 'PDE'}
                           </span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="text-[10px] font-mono text-on-surface-muted">{n.date}</span>
-                            {!n.read && (
-                              <span className="w-2 h-2 rounded-full bg-danger" />
-                            )}
-                          </div>
+                          <span className="font-mono tabular-nums">{n.date}</span>
                         </div>
-                        <div className="text-xs font-bold text-on-surface mt-1 truncate">
+                        <div className="text-xs font-semibold text-on-surface mt-0.5 truncate">
                           {n.title}
                         </div>
                         <p className="text-[11px] text-on-surface-muted mt-0.5 leading-snug line-clamp-2">
@@ -555,15 +495,15 @@ export const Navbar: React.FC<NavbarProps> = ({
         </>
       )}
 
-      {/* Alerta / Toast Flutuante de Nova Notificação */}
+      {/* Toast Flutuante de Nova Notificação */}
       {toastNotif && (
-        <div className="fixed top-18 left-3 right-3 sm:left-auto sm:right-4 sm:max-w-md bg-surface-card border-2 border-amber-brand shadow-2xl rounded-2xl p-4 z-50 flex items-start gap-3 animate-in fade-in slide-in-from-top-4 duration-300">
-          <div className="w-8 h-8 rounded-full bg-amber-tint border border-amber-border flex items-center justify-center shrink-0 text-amber-ink">
+        <div className="fixed top-18 left-3 right-3 sm:left-auto sm:right-4 sm:max-w-md bg-surface-card border border-primary shadow-lg rounded-xl p-4 z-50 flex items-start gap-3 animate-in fade-in slide-in-from-top-4 duration-200">
+          <div className="w-8 h-8 rounded-lg bg-surface-container border border-line flex items-center justify-center shrink-0 text-primary">
             <Bell className="w-4 h-4" />
           </div>
           <div className="flex-1 min-w-0">
             <div className="flex items-center justify-between gap-2">
-              <h4 className="text-xs font-bold text-on-surface uppercase tracking-wide truncate">
+              <h4 className="text-xs font-bold text-on-surface truncate">
                 {toastNotif.title}
               </h4>
               <button
@@ -579,11 +519,11 @@ export const Navbar: React.FC<NavbarProps> = ({
               {toastNotif.message}
             </p>
             <div className="mt-2.5 flex items-center justify-between text-[11px]">
-              <span className="text-on-surface-subtle font-medium">Dia: <strong className="text-on-surface">{toastNotif.date}</strong></span>
+              <span className="text-on-surface-subtle font-mono tabular-nums">{toastNotif.date}</span>
               <button
                 type="button"
                 onClick={() => handleOpenNotification(toastNotif)}
-                className="font-bold text-amber-ink hover:text-on-surface underline cursor-pointer"
+                className="font-semibold text-primary hover:underline cursor-pointer"
               >
                 {getToastActionLabel(toastNotif)}
               </button>

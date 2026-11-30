@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { api } from '../services/api.ts';
 import { Collaborator } from '../types/index.ts';
-import { ShieldCheck, AlertCircle, ArrowRight, User, Sun, Moon } from 'lucide-react';
+import { AlertCircle, ArrowRight, User, Sun, Moon, Sprout } from 'lucide-react';
+import heroProduceImg from '../assets/images/fresh_produce_login_hero_1796066675431.jpg';
+import brandIconImg from '../assets/images/fresh_produce_brand_icon_1796066674915.jpg';
 
 interface AuthModalProps {
   onSuccess: (user: Collaborator) => void;
@@ -13,6 +15,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, theme, onToggle
   const [mecanographicNumber, setMecanographicNumber] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [heroImgError, setHeroImgError] = useState(false);
+  const [iconImgError, setIconImgError] = useState(false);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,87 +42,124 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, theme, onToggle
   };
 
   return (
-    <div className="min-h-screen bg-surface flex items-center justify-center p-4 relative">
-      {/* Botão discreto de alternância Claro/Escuro */}
+    <div className="min-h-screen bg-surface flex items-center justify-center p-4 sm:p-6 relative">
+      {/* Alternar Modo Claro / Escuro */}
       <button
         type="button"
         onClick={onToggleTheme}
         title={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
         aria-label={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
-        className="fixed top-4 right-4 p-2.5 rounded-xl bg-surface-card border border-line text-on-surface-muted hover:text-on-surface hover:bg-surface-container transition-colors shadow-xs cursor-pointer"
+        className="fixed top-4 right-4 p-2.5 rounded-lg bg-surface-card border border-line text-on-surface-muted hover:text-on-surface hover:bg-surface-container transition-colors cursor-pointer"
       >
-        {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-brand" /> : <Moon className="w-4 h-4" />}
+        {theme === 'dark' ? <Sun className="w-4 h-4 text-primary" /> : <Moon className="w-4 h-4" />}
       </button>
 
-      <div className="bg-surface-card rounded-2xl shadow-xl border border-line max-w-md w-full overflow-hidden">
-        {/* Cabeçalho Carvão & Âmbar */}
-        <div className="bg-hero-bg px-6 py-8 text-hero-fg text-center relative overflow-hidden border-b-2 border-amber-brand">
-          <div className="absolute -right-10 -bottom-10 w-40 h-40 bg-amber-brand/15 rounded-full blur-2xl pointer-events-none" />
-          <div className="absolute -left-10 -top-10 w-32 h-32 bg-amber-brand/10 rounded-full blur-2xl pointer-events-none" />
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-amber-brand text-on-secondary mb-3 shadow-lg">
-            <ShieldCheck className="w-7 h-7" />
-          </div>
-          <h1 className="text-xl font-bold tracking-tight text-hero-fg">Secção Frutas e Legumes</h1>
-          <p className="text-xs text-hero-muted mt-1.5 font-medium">
-            Gestão diária de tarefas, refeição e stocks da secção
-          </p>
-        </div>
+      <div className="bg-surface-card rounded-2xl border border-line max-w-4xl w-full overflow-hidden grid grid-cols-1 md:grid-cols-12 items-stretch shadow-sm">
+        {/* Painel Visual Temático — Secção Frutas e Legumes */}
+        <div className="md:col-span-6 relative min-h-[210px] md:min-h-[460px] bg-hero-bg overflow-hidden flex flex-col justify-between p-6">
+          {!heroImgError ? (
+            <img
+              src={heroProduceImg}
+              alt="Secção de Frutas e Legumes frescos"
+              referrerPolicy="no-referrer"
+              onError={() => setHeroImgError(true)}
+              className="absolute inset-0 w-full h-full object-cover"
+            />
+          ) : null}
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-t from-[#112613]/90 via-[#163619]/45 to-[#163619]/25"
+          />
 
-        {/* Formulário de Identificação */}
-        <div className="p-6 sm:p-8">
-          <div className="mb-6">
-            <h2 className="text-base font-bold text-on-surface">Identificação de Colaborador</h2>
-            <p className="text-xs text-on-surface-muted mt-1">
-              Introduza o seu número mecanográfico para aceder à secção.
+          <div className="relative z-10 flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-white/95 border border-white/40 flex items-center justify-center overflow-hidden shrink-0">
+              {!iconImgError ? (
+                <img
+                  src={brandIconImg}
+                  alt="Emblema Frutas e Legumes"
+                  referrerPolicy="no-referrer"
+                  onError={() => setIconImgError(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Sprout className="w-5 h-5 text-[#2F8F3A]" />
+              )}
+            </div>
+            <span className="text-sm font-semibold text-white tracking-tight">
+              Frutas e Legumes
+            </span>
+          </div>
+
+          <div className="relative z-10 space-y-1.5 mt-12 md:mt-0">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white [text-wrap:balance]">
+              Gestão Diária da Secção
+            </h1>
+            <p className="text-xs sm:text-sm text-white/85 leading-relaxed max-w-sm">
+              Controlo diário de tarefas, horários de refeição, stocks de frescos e pedidos de qualidade.
             </p>
           </div>
+        </div>
 
-          {error && (
-            <div className="mb-5 p-3.5 bg-danger-tint border border-danger-border rounded-xl flex items-start gap-2.5 text-xs text-danger-ink animate-in fade-in">
-              <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
-              <div className="flex-1 font-medium">{error}</div>
-            </div>
-          )}
-
-          <form onSubmit={handleLogin} className="space-y-5">
+        {/* Painel de Identificação */}
+        <div className="md:col-span-6 p-6 sm:p-10 flex flex-col justify-between bg-surface-card">
+          <div className="space-y-6 my-auto">
             <div>
-              <label htmlFor="mecanographicNumber" className="block text-xs font-bold uppercase tracking-wider text-on-surface-muted mb-1.5">
-                Número Mecanográfico
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-on-surface-subtle">
-                  <User className="w-4 h-4" />
-                </div>
-                <input
-                  id="mecanographicNumber"
-                  type="text"
-                  inputMode="numeric"
-                  required
-                  autoFocus
-                  value={mecanographicNumber}
-                  onChange={e => setMecanographicNumber(e.target.value)}
-                  className="w-full pl-10 pr-4 py-3 bg-surface-container border border-line rounded-xl text-base text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-amber-brand focus:border-transparent font-mono transition-all font-semibold"
-                />
-              </div>
-              <p className="text-[11px] text-on-surface-subtle mt-1.5">
-                Identificador individual atribuído na lista de colaboradores.
+              <h2 className="text-lg font-bold text-on-surface tracking-tight">
+                Identificação de Colaborador
+              </h2>
+              <p className="text-xs sm:text-sm text-on-surface-muted mt-1">
+                Introduza o seu número mecanográfico para aceder à secção.
               </p>
             </div>
 
-            <button
-              type="submit"
-              disabled={isLoading || !mecanographicNumber.trim()}
-              className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-primary hover:bg-primary-hover disabled:bg-surface-container disabled:text-on-surface-subtle disabled:cursor-not-allowed text-on-primary font-bold text-sm rounded-xl transition-all shadow-md cursor-pointer active:scale-[0.99]"
-            >
-              <span>{isLoading ? 'A verificar...' : 'Entrar na Secção'}</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </form>
-        </div>
+            {error && (
+              <div className="p-3.5 bg-danger-tint border border-danger-border rounded-xl flex items-start gap-2.5 text-xs text-danger-ink">
+                <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
+                <div className="flex-1 font-medium">{error}</div>
+              </div>
+            )}
 
-        {/* Rodapé informativo */}
-        <div className="bg-surface-container px-6 py-3 border-t border-line-subtle text-center">
-          <p className="text-[11px] text-on-surface-muted font-medium">
+            <form onSubmit={handleLogin} className="space-y-5">
+              <div>
+                <label
+                  htmlFor="mecanographicNumber"
+                  className="block text-xs font-semibold text-on-surface mb-1.5"
+                >
+                  Número mecanográfico
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-on-surface-subtle">
+                    <User className="w-4 h-4" />
+                  </div>
+                  <input
+                    id="mecanographicNumber"
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    autoFocus
+                    placeholder="Ex: 56359"
+                    value={mecanographicNumber}
+                    onChange={e => setMecanographicNumber(e.target.value)}
+                    className="w-full pl-10 pr-4 py-3 bg-surface-container border border-line rounded-xl text-base text-on-surface placeholder:text-on-surface-subtle focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary font-mono tabular-nums transition-colors font-semibold"
+                  />
+                </div>
+                <p className="text-xs text-on-surface-subtle mt-1.5">
+                  Identificador individual atribuído na lista de colaboradores.
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isLoading || !mecanographicNumber.trim()}
+                className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-primary hover:bg-primary-hover disabled:bg-surface-container disabled:text-on-surface-subtle disabled:cursor-not-allowed text-on-primary font-semibold text-sm rounded-xl transition-colors cursor-pointer"
+              >
+                <span>{isLoading ? 'A verificar...' : 'Entrar na Secção'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </form>
+          </div>
+
+          <p className="text-[11px] text-on-surface-subtle pt-6 mt-6 border-t border-line-subtle">
             Em caso de dúvida no número mecanográfico, contacte a chefia ou a administração.
           </p>
         </div>

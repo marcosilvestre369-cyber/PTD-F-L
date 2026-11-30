@@ -5,6 +5,7 @@ import {
   Article,
   StockRecord,
   StockStatus,
+  StockExcessAction,
   DailyReportSummary,
   ImportRecord,
   AuditLog,
@@ -194,10 +195,10 @@ export const api = {
     });
   },
 
-  async addCollaborator(mecanographicNumber: string, name: string, role: Role) {
+  async addCollaborator(mecanographicNumber: string, name: string, role: Role, ipaLevel?: number) {
     return this.request<Collaborator>('/api/collaborators', {
       method: 'POST',
-      body: JSON.stringify({ mecanographicNumber, name, role }),
+      body: JSON.stringify({ mecanographicNumber, name, role, ipaLevel }),
     });
   },
 
@@ -208,11 +209,19 @@ export const api = {
       name: string;
       role: Role;
       status: 'ATIVO' | 'DESATIVADO';
+      ipaLevel?: number;
     }
   ) {
     return this.request<Collaborator>(`/api/collaborators/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    });
+  },
+
+  async updateCollaboratorIpaLevel(id: string, ipaLevel: number) {
+    return this.request<{ success: boolean; collaborator: Collaborator }>(`/api/collaborators/${id}/ipa-level`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ipaLevel }),
     });
   },
 
@@ -381,7 +390,7 @@ export const api = {
     boxes?: number;
     dateType?: "R's" | "Validade";
     stockDate?: string;
-    lot?: string;
+    excessAction?: StockExcessAction;
     observation?: string;
     needsReview?: boolean;
   }) {
@@ -401,7 +410,7 @@ export const api = {
       boxes?: number;
       dateType?: "R's" | "Validade";
       stockDate?: string;
-      lot?: string;
+      excessAction?: StockExcessAction;
       observation?: string;
     }
   ) {

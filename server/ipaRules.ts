@@ -2,9 +2,36 @@ import fs from 'fs';
 import path from 'path';
 import type { DailyTask, TaskIpaPoints } from '../src/types/index.ts';
 
+export const VALID_IPA_LEVELS = [0.01, 0.02, 0.03, 0.04, 0.05] as const;
+export const DEFAULT_IPA_LEVEL = 0.01;
+
 export function roundIpa(value: number): number {
   const rounded = Math.round((value + Number.EPSILON) * 10) / 10;
   return rounded === 0 ? 0 : rounded;
+}
+
+export function roundIpaMultiplied(value: number): number {
+  const rounded = Math.round((value + Number.EPSILON) * 1000) / 1000;
+  return rounded === 0 ? 0 : rounded;
+}
+
+export function sanitizeIpaLevel(raw: unknown): {
+  valid: boolean;
+  value?: number;
+  error?: string;
+} {
+  if (raw === undefined || raw === null || raw === '') {
+    return { valid: true, value: undefined };
+  }
+  const parsed = typeof raw === 'string' ? Number(raw.trim().replace(',', '.')) : Number(raw);
+  if (!Number.isFinite(parsed)) {
+    return { valid: false, error: 'O nível IPA deve ser um valor numérico entre 0,01 e 0,05.' };
+  }
+  const rounded = Math.round((parsed + Number.EPSILON) * 100) / 100;
+  if (rounded < 0.01 || rounded > 0.05) {
+    return { valid: false, error: 'O nível IPA deve situar-se entre 0,01 e 0,05.' };
+  }
+  return { valid: true, value: rounded };
 }
 
 export function clampIpaStep(value: number): number {

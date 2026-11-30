@@ -3,7 +3,9 @@ import { Collaborator, DailyTask, MealSchedule, TaskStatus, ShiftStatusInfo, Tas
 import { api } from '../services/api.ts';
 import { formatDatePt, isTaskStatusLockedForCollaborator } from '../utils/date.ts';
 import {
-  Utensils,
+  Salad,
+  ClipboardCheck,
+  Sprout,
   Clock,
   CheckCircle2,
   XCircle,
@@ -43,6 +45,17 @@ function formatIpaOption(val: number): string {
 function formatIpaNumber(val: number): string {
   const normalized = Object.is(val, -0) ? 0 : val;
   return normalized.toFixed(1).replace('.', ',');
+}
+
+function formatIpaTotal(val: number, showPlus = false): string {
+  const normalized = Object.is(val, -0) ? 0 : val;
+  const formatted = normalized.toFixed(3).replace('.', ',');
+  return showPlus && normalized > 0 ? `+${formatted}` : formatted;
+}
+
+function formatIpaLevelLabel(level?: number): string {
+  const val = typeof level === 'number' && Number.isFinite(level) ? level : 0.01;
+  return val.toFixed(2).replace('.', ',');
 }
 
 export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate }) => {
@@ -542,6 +555,7 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-line min-w-0">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
+            <ClipboardCheck className="w-5 h-5 text-primary shrink-0" />
             <h1 className="text-xl font-bold text-on-surface tracking-tight">
               Tarefas e Refeições da Secção
             </h1>
@@ -671,7 +685,7 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                 ) : shiftStatus?.shiftStatus === 'AUSÊNCIA' ? (
                   <CalendarOff className="w-5 h-5 text-amber-ink" />
                 ) : (
-                  <Utensils className="w-5 h-5 text-amber-ink" />
+                  <Salad className="w-5 h-5 text-primary" />
                 )}
               </div>
               <div>
@@ -808,15 +822,15 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
           {/* IPA (apenas para COLABORADOR; Admins, Admin 2 e Gestores estão isentos) */}
           {performance.annualScore?.eligible && (
             <div
-              title={`IPA ${performance.annualScore.year}: Tarefas (${formatIpaNumber(performance.annualScore.tasksNetPoints)}) · Stocks (${formatIpaNumber(performance.annualScore.stockNetPoints)}) · PDE (${formatIpaNumber(performance.annualScore.pdeNetPoints)})`}
-              className="col-span-4 min-w-0 bg-surface-container text-on-surface rounded-2xl border border-amber-border/70 p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between gap-2.5 sm:gap-3"
+              title={`IPA ${performance.annualScore.year}: Base ${formatIpaNumber(performance.annualScore.rawTotalPoints ?? 0)} (Tarefas ${formatIpaNumber(performance.annualScore.tasksNetPoints)} · Stocks ${formatIpaNumber(performance.annualScore.stockNetPoints)} · PDE ${formatIpaNumber(performance.annualScore.pdeNetPoints)}) × Nível ${formatIpaLevelLabel(performance.annualScore.ipaLevel)}`}
+              className="col-span-4 min-w-0 bg-surface-container text-on-surface rounded-xl border border-line p-3.5 sm:p-5 flex flex-col justify-between gap-2.5 sm:gap-3"
             >
-              <span className="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-amber-ink leading-tight">
-                IPA
+              <span className="text-[11px] sm:text-xs font-semibold text-primary leading-tight">
+                IPA · Nível {formatIpaLevelLabel(performance.annualScore.ipaLevel)}
               </span>
               <div className="flex items-baseline gap-1 sm:gap-1.5 min-w-0 flex-wrap">
                 <span className="text-xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-on-surface leading-none">
-                  {formatIpaNumber(performance.annualScore.totalPoints)}
+                  {formatIpaTotal(performance.annualScore.totalPoints)}
                 </span>
               </div>
             </div>
@@ -981,7 +995,7 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
 
               {workingDaily.length === 0 ? (
                 <div className="p-10 text-center space-y-2">
-                  <Calendar className="w-9 h-9 text-amber-brand mx-auto" />
+                  <Sprout className="w-9 h-9 text-primary mx-auto" />
                   <h3 className="text-sm font-bold text-on-surface">
                     Sem colaboradores em trabalho nesta data
                   </h3>
@@ -1078,16 +1092,16 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                           {/* Pontuação IPA à frente da barra */}
                           <div
                             className="col-span-4 md:col-span-3 flex items-center justify-end gap-3 pl-2 border-l border-line-subtle"
-                            title={`IPA ${item.annualScore.year}: Tarefas (${formatIpaNumber(item.annualScore.tasksNetPoints)}) · Stocks (${formatIpaNumber(item.annualScore.stockNetPoints)}) · PDE (${formatIpaNumber(item.annualScore.pdeNetPoints)})`}
+                            title={`IPA ${item.annualScore.year}: Base ${formatIpaNumber(item.annualScore.rawTotalPoints ?? 0)} (Tarefas ${formatIpaNumber(item.annualScore.tasksNetPoints)} · Stocks ${formatIpaNumber(item.annualScore.stockNetPoints)} · PDE ${formatIpaNumber(item.annualScore.pdeNetPoints)}) × Nível ${formatIpaLevelLabel(item.annualScore.ipaLevel)}`}
                           >
                             <div className="text-right min-w-0">
                               <div className="text-[11px] font-medium text-on-surface-subtle leading-tight">
-                                IPA {item.annualScore.year}
+                                IPA · ×{formatIpaLevelLabel(item.annualScore.ipaLevel)}
                               </div>
                               <div
                                 className={`text-base sm:text-lg font-bold font-mono tabular-nums leading-tight ${ipaColor}`}
                               >
-                                {formatIpaOption(ipaVal)}
+                                {formatIpaTotal(ipaVal, true)}
                               </div>
                             </div>
                             <ChevronRight className="w-4 h-4 text-on-surface-subtle group-hover:text-on-surface group-hover:translate-x-0.5 transition-all shrink-0" />

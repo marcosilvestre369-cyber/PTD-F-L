@@ -131,32 +131,30 @@ export const StatisticsAndHistoryView: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* 1. Cartão de Estado da Base de Dados Firestore */}
-      <div className="bg-hero-bg rounded-2xl p-5 text-hero-fg shadow-md border border-amber-brand/40 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-surface-card rounded-2xl p-4 sm:p-5 shadow-xs border border-line flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-start sm:items-center gap-3.5">
-          <div className="w-12 h-12 rounded-xl bg-amber-brand/20 border border-amber-brand/40 flex items-center justify-center text-amber-brand shrink-0 shadow-inner">
-            <Database className="w-6 h-6" />
+          <div className="w-11 h-11 rounded-xl bg-primary/10 border border-primary/25 flex items-center justify-center text-primary shrink-0">
+            <Database className="w-5 h-5" />
           </div>
           <div className="space-y-0.5">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-base font-bold tracking-tight text-hero-fg">
+              <span className="text-sm sm:text-base font-bold tracking-tight text-on-surface">
                 Base de Dados na Nuvem (Firebase Firestore)
               </span>
               {historyData?.databaseInfo?.status === 'CONNECTED' ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-brand/20 text-amber-brand border border-amber-brand/40">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-brand animate-pulse"></span>
-                  Ativa & Sincronizada
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-success-tint text-success-ink border border-success-border">
+                  Ativa e Sincronizada
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-danger-tint text-danger-ink border border-danger-border">
-                  <span className="w-1.5 h-1.5 rounded-full bg-danger"></span>
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-danger-tint text-danger-ink border border-danger-border">
                   Apenas Local (Firestore Inativo)
                 </span>
               )}
             </div>
-            <div className="text-xs text-hero-muted flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">
-              <span>Projeto: <strong className="text-hero-fg">{historyData?.databaseInfo?.projectId || 'Firestore'}</strong></span>
+            <div className="text-xs text-on-surface-muted flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono">
+              <span>Projeto: <strong className="text-on-surface">{historyData?.databaseInfo?.projectId || 'Firestore'}</strong></span>
               <span>·</span>
-              <span>Coleções: <strong className="text-hero-fg">collaborators, tasks, meals, imports, articles, stocks, pdes, notifications, audits, statistics</strong></span>
+              <span>Coleções sincronizadas: <strong className="text-on-surface">10</strong></span>
             </div>
           </div>
         </div>
@@ -165,7 +163,7 @@ export const StatisticsAndHistoryView: React.FC = () => {
           <button
             onClick={handleManualSync}
             disabled={isSyncing}
-            className="flex items-center gap-2 px-4 py-2 bg-amber-brand hover:opacity-90 text-on-secondary rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-50 shadow-xs hover:shadow"
+            className="flex items-center gap-2 px-4 py-2 bg-primary hover:bg-primary-hover text-on-primary rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-50 shadow-xs"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
             <span>{isSyncing ? 'A Sincronizar...' : 'Sincronizar Nuvem'}</span>
@@ -491,6 +489,11 @@ export const StatisticsAndHistoryView: React.FC = () => {
                         {s.type === 'EXCESSO' ? (
                           <span className="font-bold text-on-surface">
                             {s.boxes} cx · {s.dateType}
+                            {s.excessAction === 'PEDIDO_ACAO'
+                              ? ' · Pedido de Ação'
+                              : s.excessAction === 'REVISAO_PARAMETROS'
+                              ? ' · Revisão de Parâmetros'
+                              : ''}
                           </span>
                         ) : (
                           <span className="text-danger-ink font-bold">Revisão Parâmetros</span>
