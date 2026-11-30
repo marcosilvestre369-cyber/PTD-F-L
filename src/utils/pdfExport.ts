@@ -44,13 +44,13 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
   const mainTitle = scopeTitles[scope] || 'RELATÓRIO OPERACIONAL CONSOLIDADO';
   const periodText = report.periodLabel || formatDatePt(report.reportDate);
 
-  // Cabeçalho principal Carvão e Âmbar
-  doc.setFillColor(38, 38, 38); // Carvão #262626
+  // Cabeçalho principal Compras premium (#2A2A2A e #C2A878)
+  doc.setFillColor(42, 42, 42);
   doc.rect(0, 0, pageWidth, 27, 'F');
-  doc.setFillColor(212, 162, 76); // Âmbar #D4A24C
+  doc.setFillColor(194, 168, 120);
   doc.rect(0, 27, pageWidth, 1.2, 'F');
 
-  doc.setTextColor(249, 249, 248);
+  doc.setTextColor(250, 247, 242);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
   doc.text(mainTitle, margin, 12);
@@ -460,7 +460,8 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
       currentY += 8;
     } else {
       const reportYear = report.reportDate.slice(0, 4);
-      const periodHeaderSuffix = period === 'MES' ? 'Mês' : period === 'ANO' ? 'Ano' : 'Dia';
+      const periodHeaderSuffix =
+        period === 'SEMANA' ? 'Semana' : period === 'MES' ? 'Mês' : period === 'ANO' ? 'Ano' : 'Dia';
       const colabRows = report.collaboratorTasks.map(c => {
         const eligible = c.annualScore?.eligible;
         const rawTotal = c.annualScore?.totalPoints ?? 0;
@@ -473,12 +474,11 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
           `${c.notDoneTasks}`,
           `${c.pendingTasks}`,
           `${c.completionRate}%`,
-          `${c.weeklyCompletionRate ?? 0}%`,
           eligible ? formattedIpa : 'Isento',
         ];
       });
 
-      // 16+37+16+17+17+18+22+23+20 = 186mm (largura útil exata A4 com margens 12mm)
+      // 16+48+18+20+20+20+24+20 = 186mm (largura útil exata A4 com margens 12mm)
       autoTable(doc, {
         startY: currentY,
         head: [[
@@ -489,7 +489,6 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
           'Não Feitas',
           'Por Assinalar',
           `Taxa Cumpr. (${periodHeaderSuffix})`,
-          'Taxa Tarefas (Sem.)',
           `IPA (${reportYear})`,
         ]],
         body: colabRows,
@@ -501,20 +500,19 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
           lineColor: [226, 232, 240],
         },
         headStyles: {
-          fillColor: [38, 38, 38],
-          textColor: [249, 249, 248],
+          fillColor: [42, 42, 42],
+          textColor: [250, 247, 242],
           fontStyle: 'bold',
         },
         columnStyles: {
           0: { cellWidth: 16 },
-          1: { cellWidth: 37 },
-          2: { cellWidth: 16, halign: 'center' },
-          3: { cellWidth: 17, halign: 'center' },
-          4: { cellWidth: 17, halign: 'center' },
-          5: { cellWidth: 18, halign: 'center' },
-          6: { cellWidth: 22, halign: 'center' },
-          7: { cellWidth: 23, halign: 'center' },
-          8: { cellWidth: 20, halign: 'right', fontStyle: 'bold' },
+          1: { cellWidth: 48 },
+          2: { cellWidth: 18, halign: 'center' },
+          3: { cellWidth: 20, halign: 'center' },
+          4: { cellWidth: 20, halign: 'center' },
+          5: { cellWidth: 20, halign: 'center' },
+          6: { cellWidth: 24, halign: 'center' },
+          7: { cellWidth: 20, halign: 'right', fontStyle: 'bold' },
         },
         margin: { left: margin, right: margin },
       });
@@ -561,13 +559,13 @@ export function exportSinglePdeA4Pdf(pde: PdeRequest) {
   const margin = 14;
   const usableWidth = pageWidth - margin * 2; // 182mm
 
-  // Cabeçalho da Ficha de Não Conformidade PDE (Carvão e Âmbar)
-  doc.setFillColor(38, 38, 38); // Carvão #262626
+  // Cabeçalho da Ficha de Não Conformidade PDE (Compras premium #2A2A2A e #C2A878)
+  doc.setFillColor(42, 42, 42);
   doc.rect(0, 0, pageWidth, 25, 'F');
-  doc.setFillColor(212, 162, 76); // Âmbar #D4A24C
+  doc.setFillColor(194, 168, 120);
   doc.rect(0, 25, pageWidth, 1.2, 'F');
 
-  doc.setTextColor(249, 249, 248);
+  doc.setTextColor(250, 247, 242);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.text('PEDIDO DE QUALIDADE · PDE (FICHA DE NÃO CONFORMIDADE)', margin, 11);

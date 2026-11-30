@@ -38,6 +38,7 @@ export default function App() {
     setTheme(prev => {
       const next = prev === 'dark' ? 'light' : 'dark';
       document.documentElement.classList.toggle('dark', next === 'dark');
+      document.documentElement.classList.toggle('light', next === 'light');
       try {
         localStorage.setItem('fl_theme', next);
       } catch {

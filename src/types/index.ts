@@ -49,6 +49,7 @@ export interface DailyTask {
   observation?: string;
   answeredAt?: string;
   answeredBy?: string;
+  updatedAt?: string;
   history: TaskHistoryEntry[];
 }
 
@@ -258,7 +259,7 @@ export interface CollaboratorTaskSummary {
 }
 
 export type ReportScope = 'STOCKS' | 'PDE' | 'TAREFAS' | 'TODOS';
-export type ReportPeriod = 'DIA' | 'MES' | 'ANO';
+export type ReportPeriod = 'DIA' | 'SEMANA' | 'MES' | 'ANO';
 
 export interface DailyReportSummary {
   reportDate: string;
@@ -333,6 +334,16 @@ export interface DailyStatistic {
 
 export type PdeStatus = 'PENDENTE' | 'RESOLVIDO' | 'NAO_CONSIDERADO';
 
+export interface PdeHistoryEntry {
+  timestamp: string;
+  authorNumber?: string;
+  authorName: string;
+  action: string;
+  previousStatus?: PdeStatus;
+  newStatus?: PdeStatus;
+  details: string;
+}
+
 export interface PdeRequest {
   id: string;
   articleId: string;
@@ -346,16 +357,18 @@ export interface PdeRequest {
   expirationDate: string; // validade do artigo (YYYY-MM-DD)
   defectReason: string; // motivo de qualidade
   notes?: string; // observações adicionais
-  photos: string[]; // até 5 fotografias (apagadas quando dado como resolvido)
+  photos: string[]; // até 5 fotografias (apagadas quando dado como resolvido ou não considerado)
   submittedByNumber: string;
   submittedByName: string;
   submittedAt: string;
+  updatedAt?: string;
   status: PdeStatus;
   resolvedAt?: string;
   resolvedByNumber?: string;
   resolvedByName?: string;
   resolutionNotes?: string;
   resolutionAction?: string;
+  history?: PdeHistoryEntry[];
 }
 
 export type NotificationCategory = 'TAREFA' | 'STOCK' | 'PDE';

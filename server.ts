@@ -368,39 +368,44 @@ app.get('/api/tasks/performance', authenticateToken, limited((req, res) => {
   return res.json(perf);
 }, { label: 'tasks:performance' }));
 
-app.post('/api/tasks/additional', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited((req, res) => {
+app.post('/api/tasks/additional', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited(async (req, res) => {
   const { collaboratorNumber, date, description, time, ipaPoints } = req.body;
-  const result = storage.addAdditionalTask(collaboratorNumber, date, description, time, req.user!, ipaPoints);
+  const result = await storage.addAdditionalTask(collaboratorNumber, date, description, time, req.user!, ipaPoints);
   if (!result.success) {
     return res.status(400).json({ error: result.error });
   }
   return res.status(201).json(result.task);
 }, { label: 'tasks:create-additional' }));
 
-app.patch('/api/tasks/:id/status', authenticateToken, limited((req, res) => {
+app.patch('/api/tasks/:id/status', authenticateToken, limited(async (req, res) => {
   const { status, observation } = req.body;
   if (!['POR_ASSINALAR', 'FEITA', 'NAO_FEITA'].includes(status)) {
     return res.status(400).json({ error: 'Estado de tarefa inválido.' });
   }
 
-  const result = storage.updateTaskStatus(req.params.id, status, observation, req.user!);
+  const result = await storage.updateTaskStatus(req.params.id, status, observation, req.user!);
   if (!result.success) {
     return res.status(403).json({ error: result.error });
+  }
+  const canSeeIpa = req.user!.role === 'ADMIN' || req.user!.role === 'ADMIN_2';
+  if (!canSeeIpa && result.task) {
+    const { ipaPoints: _hiddenIpa, ...safeTask } = result.task;
+    return res.json(safeTask);
   }
   return res.json(result.task);
 }, { label: 'tasks:update-status' }));
 
-app.patch('/api/tasks/:id', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited((req, res) => {
+app.patch('/api/tasks/:id', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited(async (req, res) => {
   const { description, time, ipaPoints } = req.body;
-  const result = storage.updateTaskDetails(req.params.id, { description, time, ipaPoints }, req.user!);
+  const result = await storage.updateTaskDetails(req.params.id, { description, time, ipaPoints }, req.user!);
   if (!result.success) {
     return res.status(400).json({ error: result.error });
   }
   return res.json(result.task);
 }, { label: 'tasks:update' }));
 
-app.delete('/api/tasks/:id', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited((req, res) => {
-  const result = storage.deleteTask(req.params.id, req.user!);
+app.delete('/api/tasks/:id', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited(async (req, res) => {
+  const result = await storage.deleteTask(req.params.id, req.user!);
   if (!result.success) {
     return res.status(400).json({ error: result.error });
   }
@@ -413,16 +418,16 @@ app.get('/api/notifications', authenticateToken, limited((req, res) => {
   return res.json(list);
 }, { label: 'notifications:list' }));
 
-app.patch('/api/notifications/:id/read', authenticateToken, limited((req, res) => {
-  const success = storage.markNotificationAsRead(req.params.id, req.user!.mecanographicNumber);
+app.patch('/api/notifications/:id/read', authenticateToken, limited(async (req, res) => {
+  const success = await storage.markNotificationAsRead(req.params.id, req.user!.mecanographicNumber);
   if (!success) {
     return res.status(404).json({ error: 'Notificação não encontrada.' });
   }
   return res.json({ success: true });
 }, { label: 'notifications:read' }));
 
-app.post('/api/notifications/mark-all-read', authenticateToken, limited((req, res) => {
-  storage.markAllNotificationsAsRead(req.user!.mecanographicNumber);
+app.post('/api/notifications/mark-all-read', authenticateToken, limited(async (req, res) => {
+  await storage.markAllNotificationsAsRead(req.user!.mecanographicNumber);
   return res.json({ success: true });
 }, { label: 'notifications:mark-all-read' }));
 
@@ -515,21 +520,21 @@ app.get('/api/stocks', authenticateToken, limited((req, res) => {
   return res.json(list);
 }, { label: 'stocks:list' }));
 
-app.post('/api/stocks', authenticateToken, limited((req, res) => {
+app.post('/api/stocks', authenticateToken, limited(async (req, res) => {
   if (req.user!.role === 'GESTOR_STOCKS_PDE') {
     return res.status(403).json({
       error: 'O perfil de Gestor de Stocks & PDE não tem permissão para criar novos registos de stock.',
     });
   }
-  const result = storage.createStockRecord(req.body, req.user!);
+  const result = await storage.createStockRecord(req.body, req.user!);
   if (!result.success) {
     return res.status(400).json({ error: result.error });
   }
   return res.status(201).json({ record: result.record, warning: result.warning });
 }, { label: 'stocks:create' }));
 
-app.patch('/api/stocks/:id', authenticateToken, limited((req, res) => {
-  const result = storage.updateStockRecord(req.params.id, req.body, req.user!);
+app.patch('/api/stocks/:id', authenticateToken, limited(async (req, res) => {
+  const result = await storage.updateStockRecord(req.params.id, req.body, req.user!);
   if (!result.success) {
     return res.status(400).json({ error: result.error });
   }
@@ -669,7 +674,7 @@ app.get('/api/pdes', authenticateToken, limited((req, res) => {
   return res.json(list);
 }, { label: 'pdes:list' }));
 
-app.post('/api/pdes', authenticateToken, limited((req, res) => {
+app.post('/api/pdes', authenticateToken, limited(async (req, res) => {
   if (req.user!.role === 'GESTOR_STOCKS_PDE') {
     return res.status(403).json({
       error: 'O perfil de Gestor de Stocks & PDE não tem permissão para criar novos pedidos de PDE.',
@@ -677,7 +682,7 @@ app.post('/api/pdes', authenticateToken, limited((req, res) => {
   }
   const { articleId, batchNumber, arrivalDate, expirationDate, quantityUnits, defectReason, notes, photos } = req.body;
 
-  const result = storage.createPde(
+  const result = await storage.createPde(
     {
       articleId,
       batchNumber,
@@ -698,13 +703,13 @@ app.post('/api/pdes', authenticateToken, limited((req, res) => {
   return res.status(201).json(result.pde);
 }, { label: 'pdes:create' }));
 
-app.patch('/api/pdes/:id/status', authenticateToken, requireRole(['ADMIN', 'ADMIN_2', 'GESTOR_STOCKS_PDE']), limited((req, res) => {
+app.patch('/api/pdes/:id/status', authenticateToken, requireRole(['ADMIN', 'ADMIN_2', 'GESTOR_STOCKS_PDE']), limited(async (req, res) => {
   const { status, resolutionNotes } = req.body;
   if (!status || !['PENDENTE', 'RESOLVIDO', 'NAO_CONSIDERADO'].includes(status)) {
     return res.status(400).json({ error: 'Estado de PDE inválido. Utilize RESOLVIDO ou NAO_CONSIDERADO.' });
   }
 
-  const result = storage.updatePdeStatus(
+  const result = await storage.updatePdeStatus(
     req.params.id,
     { status, resolutionNotes },
     req.user!
@@ -717,16 +722,16 @@ app.patch('/api/pdes/:id/status', authenticateToken, requireRole(['ADMIN', 'ADMI
   return res.json({
     success: true,
     message: status === 'RESOLVIDO'
-      ? 'Processo de PDE concluído com sucesso. Fotografias removidas da base de dados.'
+      ? 'Processo de PDE concluído com sucesso. Fotografias removidas e histórico preservado.'
       : status === 'NAO_CONSIDERADO'
-      ? 'Pedido de PDE assinalado como Não Considerado.'
+      ? 'Pedido de PDE assinalado como Não Considerado. Fotografias removidas e histórico preservado.'
       : 'Estado do PDE atualizado.',
     pde: result.pde,
   });
 }, { label: 'pdes:status' }));
 
-app.delete('/api/pdes/:id', authenticateToken, limited((req, res) => {
-  const result = storage.deletePde(req.params.id, req.user!);
+app.delete('/api/pdes/:id', authenticateToken, limited(async (req, res) => {
+  const result = await storage.deletePde(req.params.id, req.user!);
   if (!result.success) {
     return res.status(400).json({ error: result.error });
   }

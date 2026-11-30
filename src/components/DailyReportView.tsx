@@ -16,11 +16,20 @@ import {
   Camera,
   Printer,
   Calendar,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 
 interface DailyReportViewProps {
   currentUser: Collaborator;
   selectedDate: string;
+}
+
+function shiftDateByDays(dateStr: string, deltaDays: number): string {
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return dateStr;
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
+  return dt.toISOString().slice(0, 10);
 }
 
 function formatStockStatusLabel(status: string): string {
@@ -76,7 +85,11 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
 
   // Determinar o parâmetro de data efetivo enviado à API
   const effectiveDate =
-    reportPeriod === 'DIA' ? dayDate : reportPeriod === 'MES' ? monthDate : yearDate;
+    reportPeriod === 'DIA' || reportPeriod === 'SEMANA'
+      ? dayDate
+      : reportPeriod === 'MES'
+      ? monthDate
+      : yearDate;
 
   const loadReport = async (signal?: AbortSignal) => {
     setIsLoading(true);
@@ -158,13 +171,13 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
           </div>
         </div>
 
-        {/* Linha 2: 3 Períodos Temporais + Seletor de Data */}
+        {/* Linha 2: 4 Períodos Temporais + Seletor de Data */}
         <div className="pt-2 border-t border-line-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-bold text-on-surface-muted uppercase tracking-wider mr-1">
               Período:
             </span>
-            {(['DIA', 'MES', 'ANO'] as const).map(p => (
+            {(['DIA', 'SEMANA', 'MES', 'ANO'] as const).map(p => (
               <button
                 key={p}
                 type="button"
@@ -175,13 +188,13 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                     : 'bg-surface-container text-on-surface-muted border-line hover:bg-surface-hover hover:text-on-surface'
                 }`}
               >
-                {p === 'DIA' ? 'Dia' : p === 'MES' ? 'Mês' : 'Ano'}
+                {p === 'DIA' ? 'Dia' : p === 'SEMANA' ? 'Semana' : p === 'MES' ? 'Mês' : 'Ano'}
               </button>
             ))}
           </div>
 
-          {/* Seletor dinâmico de Dia, Mês ou Ano */}
-          <div className="flex items-center gap-2">
+          {/* Seletor dinâmico de Dia, Semana, Mês ou Ano */}
+          <div className="flex flex-wrap items-center gap-2">
             <Calendar className="w-4 h-4 text-amber-ink shrink-0" />
             {reportPeriod === 'DIA' && (
               <input
@@ -190,6 +203,38 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                 onChange={e => setDayDate(e.target.value)}
                 className="px-3 py-1.5 text-xs font-semibold bg-surface-container border border-line rounded-xl text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand"
               />
+            )}
+
+            {reportPeriod === 'SEMANA' && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDayDate(prev => shiftDateByDays(prev, -7))}
+                  title="Semana anterior"
+                  className="p-1.5 rounded-xl bg-surface-container border border-line text-on-surface hover:bg-surface-hover transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  type="date"
+                  value={dayDate}
+                  onChange={e => setDayDate(e.target.value)}
+                  className="px-3 py-1.5 text-xs font-semibold bg-surface-container border border-line rounded-xl text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand"
+                />
+                <button
+                  type="button"
+                  onClick={() => setDayDate(prev => shiftDateByDays(prev, 7))}
+                  title="Semana seguinte"
+                  className="p-1.5 rounded-xl bg-surface-container border border-line text-on-surface hover:bg-surface-hover transition-colors cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+                {report?.periodLabel && report.period === 'SEMANA' && (
+                  <span className="hidden md:inline-block text-[11px] font-semibold text-amber-ink bg-amber-tint border border-amber-border px-2.5 py-1 rounded-xl">
+                    {report.periodLabel}
+                  </span>
+                )}
+              </div>
             )}
 
             {reportPeriod === 'MES' && (
@@ -801,15 +846,6 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                 </span>
               </div>
 
-              <div className="bg-surface-container border border-line rounded-xl px-3 py-2 text-[11px] text-on-surface-muted flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  <strong className="text-on-surface">IPA ({effectiveDate.slice(0, 4)}):</strong> Tabela IPA por tarefa (CSV) · Negativos (não feitas/por assinalar) às 02:00 do dia seguinte · Dia 100% (+0,1) · Semana &gt;95% (+0,3 após domingo) · Stocks Excesso/Rotura (+0,1 registo, +0,2 tratado, -0,1 não considerado) · PDE (+0,3 registo, +0,6 resolvido)
-                </span>
-                <span className="text-on-surface-subtle font-medium">
-                  Administradores, Administrador 2 e Gestores de Stocks &amp; PDE não estão sujeitos a IPA · Reinicia anualmente
-                </span>
-              </div>
-
               {(!report.collaboratorTasks || report.collaboratorTasks.length === 0) ? (
                 <div className="p-4 bg-surface-container rounded-xl text-xs text-on-surface-muted italic border border-line">
                   Nenhum colaborador com tarefas registadas para este período.
@@ -817,7 +853,7 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
               ) : (
                 <div className="bg-surface-card rounded-2xl border border-line shadow-xs overflow-hidden">
                   <div className="overflow-x-auto w-full max-w-full">
-                    <table className="w-full text-left text-xs min-w-[920px]">
+                    <table className="w-full text-left text-xs min-w-[780px]">
                       <thead className="bg-surface-container border-b border-line text-on-surface-muted font-semibold">
                         <tr>
                           <th className="py-2.5 px-3.5">Nº Mec.</th>
@@ -827,16 +863,13 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                           <th className="py-2.5 px-3.5 text-center">Não Feitas</th>
                           <th className="py-2.5 px-3.5 text-center">Por Assinalar</th>
                           <th className="py-2.5 px-3.5">
-                            Taxa de Cumprimento ({reportPeriod === 'MES' ? 'Mês' : reportPeriod === 'ANO' ? 'Ano' : 'Dia'})
+                            Taxa de Cumprimento ({reportPeriod === 'SEMANA' ? 'Semana' : reportPeriod === 'MES' ? 'Mês' : reportPeriod === 'ANO' ? 'Ano' : 'Dia'})
                           </th>
-                          <th className="py-2.5 px-3.5">Taxa de Cumprimento Tarefas (Semana)</th>
                           <th className="py-2.5 px-3.5 text-right">IPA ({effectiveDate.slice(0, 4)})</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-line-subtle">
-                        {report.collaboratorTasks.map(c => {
-                          const weeklyRate = c.weeklyCompletionRate ?? 0;
-                          return (
+                        {report.collaboratorTasks.map(c => (
                             <tr key={c.mecanographicNumber} className="hover:bg-surface-container/60 transition-colors">
                               <td className="py-2.5 px-3.5 font-mono font-bold text-on-surface-muted whitespace-nowrap">
                                 {c.mecanographicNumber}
@@ -884,25 +917,6 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                                   </span>
                                 </div>
                               </td>
-                              <td className="py-2.5 px-3.5 whitespace-nowrap">
-                                <div className="flex items-center gap-2">
-                                  <div className="w-20 bg-surface-container rounded-full h-2 overflow-hidden border border-line-subtle">
-                                    <div
-                                      className={`h-full transition-all rounded-full ${
-                                        weeklyRate >= 80
-                                          ? 'bg-success'
-                                          : weeklyRate >= 50
-                                          ? 'bg-amber-brand'
-                                          : 'bg-danger'
-                                      }`}
-                                      style={{ width: `${weeklyRate}%` }}
-                                    />
-                                  </div>
-                                  <span className="font-mono tabular-nums font-bold text-xs text-on-surface">
-                                    {weeklyRate}%
-                                  </span>
-                                </div>
-                              </td>
                               {c.annualScore?.eligible ? (
                                 <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-black text-amber-ink whitespace-nowrap">
                                   <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-amber-tint border border-amber-border">
@@ -915,8 +929,7 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                                 </td>
                               )}
                             </tr>
-                          );
-                        })}
+                          ))}
                       </tbody>
                     </table>
                   </div>

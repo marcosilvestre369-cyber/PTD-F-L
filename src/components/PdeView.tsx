@@ -14,7 +14,7 @@ import {
   AlertTriangle,
   Eye,
   Trash2,
-  Layers,
+  History,
   Info,
   Download,
   Printer,
@@ -79,6 +79,9 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
   // Modal Visualização de Foto
   const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
 
+  // Modal Histórico de Alterações do PDE
+  const [historyPde, setHistoryPde] = useState<PdeRequest | null>(null);
+
   // Refs de câmara e ficheiro
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -136,8 +139,53 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
         .slice(0, 15)
     : articles.slice(0, 12);
 
-  // Tratamento de conversão de imagem para base64
-  const handlePhotoFiles = (files: FileList | null) => {
+  // Compressão automática de imagens no cliente para garantir gravação fiável no Firestore (<1 MiB)
+  const compressImageToDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Falha ao ler imagem.'));
+      reader.onload = e => {
+        const rawUrl = e.target?.result as string;
+        if (!rawUrl) {
+          reject(new Error('Imagem vazia.'));
+          return;
+        }
+        const img = new Image();
+        img.onerror = () => resolve(rawUrl);
+        img.onload = () => {
+          try {
+            const MAX_DIM = 1024;
+            let { width, height } = img;
+            if (width > MAX_DIM || height > MAX_DIM) {
+              if (width >= height) {
+                height = Math.round((height * MAX_DIM) / width);
+                width = MAX_DIM;
+              } else {
+                width = Math.round((width * MAX_DIM) / height);
+                height = MAX_DIM;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(rawUrl);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, width, height);
+            resolve(canvas.toDataURL('image/jpeg', 0.68));
+          } catch {
+            resolve(rawUrl);
+          }
+        };
+        img.src = rawUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+
+  // Tratamento e compressão de imagens para base64
+  const handlePhotoFiles = async (files: FileList | null) => {
     if (!files) return;
     const remainingSlots = 5 - photos.length;
     if (remainingSlots <= 0) {
@@ -145,22 +193,18 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
       return;
     }
 
-    const filesToProcess = Array.from(files).slice(0, remainingSlots);
+    const filesToProcess = Array.from(files)
+      .filter(file => file.type.startsWith('image/'))
+      .slice(0, remainingSlots);
 
-    filesToProcess.forEach(file => {
-      if (!file.type.startsWith('image/')) return;
-      const reader = new FileReader();
-      reader.onload = e => {
-        const result = e.target?.result as string;
-        if (result) {
-          setPhotos(prev => {
-            if (prev.length >= 5) return prev;
-            return [...prev, result];
-          });
-        }
-      };
-      reader.readAsDataURL(file);
-    });
+    for (const file of filesToProcess) {
+      try {
+        const compressed = await compressImageToDataUrl(file);
+        setPhotos(prev => (prev.length >= 5 ? prev : [...prev, compressed]));
+      } catch (err) {
+        console.error('Erro ao processar foto do PDE:', err);
+      }
+    }
   };
 
   const removePhoto = (index: number) => {
@@ -292,11 +336,6 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
     );
   });
 
-  // Métricas
-  const totalCount = pdes.length;
-  const pendingCount = pdes.filter(p => p.status === 'PENDENTE').length;
-  const resolvedCount = pdes.filter(p => p.status === 'RESOLVIDO').length;
-
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-5">
       {/* Cabeçalho da Aba PDE */}
@@ -331,87 +370,63 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
         )}
       </div>
 
-      {/* KPI Cards Simplificados */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="bg-surface-card border border-line rounded-2xl p-4 shadow-2xs">
-          <div className="flex items-center justify-between text-xs text-on-surface-muted font-semibold mb-1">
-            <span>Total de Pedidos</span>
-            <Layers className="w-4 h-4 text-amber-ink" />
-          </div>
-          <div className="text-2xl sm:text-3xl font-black text-on-surface tabular-nums font-mono">
-            {totalCount}
-          </div>
-          <span className="text-[11px] text-on-surface-subtle font-medium">Histórico acumulado</span>
-        </div>
-
-        <div className="bg-danger-tint/70 border border-danger-border rounded-2xl p-4 shadow-2xs">
-          <div className="flex items-center justify-between text-xs text-danger-ink font-semibold mb-1">
-            <span>Pendentes</span>
-            <AlertTriangle className="w-4 h-4 text-danger" />
-          </div>
-          <div className="text-2xl sm:text-3xl font-black text-danger-ink tabular-nums font-mono">
-            {pendingCount}
-          </div>
-          <span className="text-[11px] text-danger-ink/80 font-medium">A aguardar decisão</span>
-        </div>
-
-        <div className="bg-success-tint/70 border border-success-border rounded-2xl p-4 shadow-2xs">
-          <div className="flex items-center justify-between text-xs text-success-ink font-semibold mb-1">
-            <span>Resolvidos</span>
-            <CheckCircle2 className="w-4 h-4 text-success" />
-          </div>
-          <div className="text-2xl sm:text-3xl font-black text-success-ink tabular-nums font-mono">
-            {resolvedCount}
-          </div>
-          <span className="text-[11px] text-success-ink/80 font-medium">Fotos apagadas da BD</span>
-        </div>
-      </div>
-
-      {/* Barra de Filtros e Pesquisa */}
-      <div className="bg-surface-card/90 backdrop-blur-md border border-line rounded-2xl p-3 sm:p-4 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
-        {/* Chips de Estado */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0 text-xs no-scrollbar">
-          {(['TODOS', 'PENDENTE', 'RESOLVIDO', 'NAO_CONSIDERADO'] as const).map(st => (
-            <button
-              key={st}
-              onClick={() => setStatusFilter(st)}
-              className={`px-3.5 py-1.5 rounded-xl font-bold whitespace-nowrap cursor-pointer transition-all ${
-                statusFilter === st
-                  ? 'bg-primary text-on-primary shadow-xs'
-                  : 'bg-surface-container text-on-surface-muted hover:text-on-surface hover:bg-surface-hover'
-              }`}
-            >
-              {st === 'TODOS'
-                ? 'TODOS'
-                : st === 'PENDENTE'
-                ? 'PENDENTES'
-                : st === 'RESOLVIDO'
-                ? 'RESOLVIDOS'
-                : 'NÃO CONSIDERADOS'}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1 sm:w-64">
+      {/* Barra de Filtros e Pesquisa Integrada (estilo Stocks) */}
+      <div className="bg-surface-card/90 backdrop-blur-md rounded-2xl border border-line p-3 sm:p-4 shadow-2xs space-y-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          {/* Caixa de Pesquisa */}
+          <div className="relative flex-1">
             <Search className="w-4 h-4 text-on-surface-subtle absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 text-xs bg-surface-container border border-line rounded-xl text-on-surface font-medium focus:bg-surface-card focus:ring-2 focus:ring-amber-brand focus:outline-none"
+              placeholder="Pesquisar por SKU, artigo, lote ou colaborador..."
+              className="w-full pl-9 pr-3 py-2 bg-surface-container border border-line rounded-xl text-xs text-on-surface font-medium focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-amber-brand"
             />
           </div>
 
-          <label className="flex items-center gap-1.5 text-xs text-on-surface font-semibold cursor-pointer whitespace-nowrap bg-surface-container px-2.5 py-1.5 rounded-xl border border-line">
-            <input
-              type="checkbox"
-              checked={myOnlyFilter}
-              onChange={e => setMyOnlyFilter(e.target.checked)}
-              className="rounded accent-amber-brand cursor-pointer"
-            />
-            <span>Apenas Meus</span>
-          </label>
+          {/* Filtros de Estado e Meus Pedidos */}
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-3">
+            <div className="flex-1 sm:flex-initial flex items-center gap-1.5 bg-surface-container border border-line rounded-xl px-2.5 py-1.5">
+              <span className="text-[11px] sm:text-xs text-on-surface-muted font-semibold whitespace-nowrap">Estado:</span>
+              <select
+                value={statusFilter}
+                onChange={e => setStatusFilter(e.target.value)}
+                className="w-full sm:w-auto bg-transparent border-none text-[11px] sm:text-xs text-on-surface font-bold focus:outline-none cursor-pointer"
+              >
+                <option value="TODOS" className="bg-surface-card text-on-surface">Todos</option>
+                <option value="PENDENTE" className="bg-surface-card text-on-surface">Pendentes</option>
+                <option value="RESOLVIDO" className="bg-surface-card text-on-surface">Resolvidos</option>
+                <option value="NAO_CONSIDERADO" className="bg-surface-card text-on-surface">Não considerados</option>
+              </select>
+            </div>
+
+            {canCreate && (
+              <label className="flex items-center gap-1.5 text-[11px] sm:text-xs text-on-surface font-semibold cursor-pointer whitespace-nowrap bg-surface-container px-2.5 py-1.5 rounded-xl border border-line">
+                <input
+                  type="checkbox"
+                  checked={myOnlyFilter}
+                  onChange={e => setMyOnlyFilter(e.target.checked)}
+                  className="rounded accent-amber-brand cursor-pointer"
+                />
+                <span>Apenas Meus</span>
+              </label>
+            )}
+
+            {(statusFilter !== 'TODOS' || searchQuery || myOnlyFilter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('TODOS');
+                  setSearchQuery('');
+                  setMyOnlyFilter(false);
+                }}
+                className="text-xs text-amber-ink hover:text-on-surface font-bold underline cursor-pointer px-2 py-1"
+              >
+                Limpar
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -558,10 +573,20 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
                           ))}
                         </div>
                       </div>
-                    ) : isResolved ? (
-                      <div className="text-[11px] text-success-ink italic bg-success-tint/60 p-2 rounded-lg border border-success-border flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
-                        <span>Processo resolvido pela administração: as fotografias foram apagadas da base de dados conforme as diretrizes de armazenamento.</span>
+                    ) : isResolved || isNotConsidered ? (
+                      <div
+                        className={`text-[11px] italic p-2 rounded-lg border flex items-center gap-1.5 ${
+                          isResolved
+                            ? 'text-success-ink bg-success-tint/60 border-success-border'
+                            : 'text-on-surface-muted bg-surface-container border-line'
+                        }`}
+                      >
+                        <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${isResolved ? 'text-success' : 'text-on-surface-subtle'}`} />
+                        <span>
+                          {isResolved
+                            ? 'Pedido resolvido: apenas as fotografias foram apagadas da base de dados; o registo e histórico permanecem gravados.'
+                            : 'Pedido não considerado: apenas as fotografias foram apagadas da base de dados; o registo e histórico permanecem gravados.'}
+                        </span>
                       </div>
                     ) : (
                       <span className="text-[11px] text-on-surface-subtle italic">Sem fotografias anexadas.</span>
@@ -593,7 +618,7 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
                     </div>
                   </div>
 
-                  {/* Ações: Gerar PDE A4, Gestor/Admin decide, Utilizador/Admin apaga */}
+                  {/* Ações: Gerar PDE A4, Histórico, Gestor/Admin decide, Utilizador/Admin apaga */}
                   <div className="flex flex-wrap sm:flex-col items-center gap-2 shrink-0 pt-2 md:pt-0">
                     <button
                       type="button"
@@ -603,6 +628,16 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
                     >
                       <Printer className="w-3.5 h-3.5" />
                       <span>Ficha PDE (A4)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setHistoryPde(pde)}
+                      title="Ver histórico de alterações deste pedido de PDE"
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-on-surface-muted hover:text-on-surface bg-surface-container hover:bg-surface-hover border border-line transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      <span>Histórico</span>
                     </button>
 
                     {canDecide && (
@@ -903,7 +938,7 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
                     <span>Privacidade & Armazenamento:</span>
                   </p>
                   <p>
-                    As fotografias são guardadas na base de dados para análise da equipa de qualidade e administração, e são <strong>automaticamente apagadas</strong> assim que o pedido for concluído pelos administradores.
+                    As fotografias são guardadas na base de dados para análise e são <strong>automaticamente apagadas</strong> quando o pedido passar a <strong>Resolvido</strong> ou <strong>Não Considerado</strong>, mantendo-se integralmente gravado o histórico do pedido.
                   </p>
                 </div>
               </div>
@@ -961,8 +996,8 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
                   onChange={e => setResolutionStatus(e.target.value as PdeStatus)}
                   className="w-full px-3 py-2 text-xs bg-surface-container border border-line rounded-xl text-on-surface font-bold focus:bg-surface-card focus:ring-2 focus:ring-amber-brand focus:outline-none cursor-pointer"
                 >
-                  <option value="RESOLVIDO">RESOLVIDO (Concluir processo e apagar fotos)</option>
-                  <option value="NAO_CONSIDERADO">NÃO CONSIDERADO</option>
+                  <option value="RESOLVIDO">RESOLVIDO (Concluir, apagar fotos e manter histórico)</option>
+                  <option value="NAO_CONSIDERADO">NÃO CONSIDERADO (Apagar fotos e manter histórico)</option>
                 </select>
               </div>
 
@@ -990,11 +1025,12 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
                 />
               </div>
 
-              {resolutionStatus === 'RESOLVIDO' && (
+              {(resolutionStatus === 'RESOLVIDO' || resolutionStatus === 'NAO_CONSIDERADO') && (
                 <div className="p-3 bg-danger-tint border border-danger-border rounded-xl text-xs text-danger-ink space-y-1">
                   <strong className="block font-bold">Aviso de Eliminação de Fotografias:</strong>
                   <p>
-                    Ao marcar este pedido como <strong>RESOLVIDO</strong>, todas as fotografias associadas serão <strong>imediatamente apagadas da base de dados</strong>, preservando o registo histórico e a decisão administrativa.
+                    Ao marcar este pedido como{' '}
+                    <strong>{resolutionStatus === 'RESOLVIDO' ? 'RESOLVIDO' : 'NÃO CONSIDERADO'}</strong>, apenas as fotografias associadas serão <strong>apagadas da base de dados</strong>, mantendo integralmente gravado o pedido e o seu histórico.
                   </p>
                 </div>
               )}
@@ -1059,6 +1095,88 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
               >
                 {deleteLoading ? 'A apagar...' : 'Apagar Definitivamente'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Histórico de Alterações do PDE */}
+      {historyPde && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-card rounded-2xl shadow-xl border border-line max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-line">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-amber-ink" />
+                <h2 className="text-base font-bold text-on-surface">
+                  Histórico do Pedido de PDE
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryPde(null)}
+                className="text-xs text-on-surface-muted hover:text-on-surface cursor-pointer font-bold px-2 py-1"
+              >
+                Fechar
+              </button>
+            </div>
+
+            <div className="text-xs text-on-surface font-semibold bg-surface-container p-2.5 rounded-xl border border-line">
+              <span className="font-mono text-amber-ink mr-1.5">[{historyPde.sku}]</span>
+              <span>{historyPde.articleDescription}</span>
+              <span className="block text-[11px] font-normal text-on-surface-muted mt-0.5">
+                Lote: <span className="font-mono font-bold text-on-surface">{historyPde.batchNumber}</span>
+                {historyPde.quantityUnits ? ` · ${historyPde.quantityUnits} un.` : ''}
+              </span>
+            </div>
+
+            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+              {(historyPde.history && historyPde.history.length > 0
+                ? historyPde.history
+                : [
+                    {
+                      timestamp: historyPde.submittedAt,
+                      authorNumber: historyPde.submittedByNumber,
+                      authorName: historyPde.submittedByName,
+                      action: 'CRIADO',
+                      details: `Pedido criado (${historyPde.defectReason}).`,
+                    },
+                    ...(historyPde.resolvedAt
+                      ? [
+                          {
+                            timestamp: historyPde.resolvedAt,
+                            authorNumber: historyPde.resolvedByNumber || '',
+                            authorName: historyPde.resolvedByName || 'Gestão',
+                            action: historyPde.status,
+                            details: historyPde.resolutionNotes || 'Estado atualizado.',
+                          },
+                        ]
+                      : []),
+                  ]
+              ).map((h, i) => (
+                <div key={i} className="text-xs p-3 bg-surface-container rounded-xl border border-line">
+                  <div className="flex justify-between gap-2 font-bold text-on-surface">
+                    <span>
+                      {h.action === 'CRIADO'
+                        ? 'Criação do Pedido'
+                        : h.action === 'RESOLVIDO'
+                        ? 'Resolvido'
+                        : h.action === 'NAO_CONSIDERADO'
+                        ? 'Não Considerado'
+                        : h.action === 'REABERTO'
+                        ? 'Reaberto'
+                        : h.action}
+                    </span>
+                    <span className="font-mono text-[11px] text-on-surface-muted shrink-0">
+                      {new Date(h.timestamp).toLocaleString('pt-PT')}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-on-surface-muted mt-0.5">
+                    Por: <strong className="text-on-surface">{h.authorName}</strong>
+                    {h.authorNumber ? ` (${h.authorNumber})` : ''}
+                  </div>
+                  <div className="text-[11px] text-on-surface mt-1 italic">{h.details}</div>
+                </div>
+              ))}
             </div>
           </div>
         </div>

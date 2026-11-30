@@ -15,6 +15,7 @@ import type {
   ShiftStatusInfo,
   PdeRequest,
   PdeStatus,
+  PdeHistoryEntry,
   Role,
   ReportScope,
   ReportPeriod,
@@ -43,6 +44,7 @@ import {
   deleteDocumentsBatch,
   loadAllFromFirestore,
   getFirebaseConfigInfo,
+  isFirestoreInQuotaBackoff,
 } from './firebaseSync.ts';
 import type { DailyStatistic } from './firebaseSync.ts';
 
@@ -182,6 +184,11 @@ class StorageManager {
   private isLoaded = false;
   private hadLocalStore = false;
   private hydrationPromise: Promise<void> = Promise.resolve();
+  private mutatedKeys = new Set<string>();
+  private pendingSyncUpserts = new Map<string, { collection: string; id: string; data: any }>();
+  private pendingSyncDeletes = new Map<string, { collection: string; id: string }>();
+  private pendingFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private isFlushingPending = false;
 
   constructor() {
     this.store = {
@@ -205,7 +212,7 @@ class StorageManager {
     ]);
   }
 
-  private async waitBrieflyForFirestore(ops: Promise<any>, maxMs = 3000): Promise<void> {
+  private async waitBrieflyForFirestore(ops: Promise<any>, maxMs = 8000): Promise<void> {
     try {
       await Promise.race([
         ops.catch(err => console.warn('[Firebase] Aviso de sincronização em background:', err)),
@@ -213,6 +220,129 @@ class StorageManager {
       ]);
     } catch {
       // Nunca bloquear a resposta HTTP por falha/latência do Firestore
+    }
+  }
+
+  private schedulePendingFlush(delayMs?: number): void {
+    if (this.pendingSyncUpserts.size === 0 && this.pendingSyncDeletes.size === 0) return;
+    if (this.pendingFlushTimer) return;
+    const waitMs = delayMs ?? (isFirestoreInQuotaBackoff() ? 65_000 : 30_000);
+    this.pendingFlushTimer = setTimeout(() => {
+      this.pendingFlushTimer = null;
+      this.flushPendingFirestore().catch(err => {
+        console.warn('[Firebase] Erro ao reenviar alterações pendentes:', err);
+      });
+    }, waitMs);
+  }
+
+  private async flushPendingFirestore(): Promise<void> {
+    if (this.isFlushingPending) return;
+    if (this.pendingSyncUpserts.size === 0 && this.pendingSyncDeletes.size === 0) return;
+    if (isFirestoreInQuotaBackoff()) {
+      this.schedulePendingFlush(65_000);
+      return;
+    }
+
+    this.isFlushingPending = true;
+    try {
+      const upsertsByCol = new Map<string, Array<{ key: string; data: any }>>();
+      for (const [key, item] of this.pendingSyncUpserts.entries()) {
+        const list = upsertsByCol.get(item.collection) || [];
+        list.push({ key, data: item.data });
+        upsertsByCol.set(item.collection, list);
+      }
+
+      for (const [col, entries] of upsertsByCol.entries()) {
+        const ok = await syncDocumentsBatch(
+          col,
+          entries.map(e => e.data)
+        );
+        if (ok) {
+          for (const e of entries) {
+            if (this.pendingSyncUpserts.get(e.key)?.data === e.data) {
+              this.pendingSyncUpserts.delete(e.key);
+            }
+          }
+        }
+      }
+
+      const deletesByCol = new Map<string, Array<{ key: string; id: string }>>();
+      for (const [key, item] of this.pendingSyncDeletes.entries()) {
+        const list = deletesByCol.get(item.collection) || [];
+        list.push({ key, id: item.id });
+        deletesByCol.set(item.collection, list);
+      }
+
+      for (const [col, entries] of deletesByCol.entries()) {
+        const ok = await deleteDocumentsBatch(
+          col,
+          entries.map(e => e.id)
+        );
+        if (ok) {
+          for (const e of entries) {
+            this.pendingSyncDeletes.delete(e.key);
+          }
+        }
+      }
+    } finally {
+      this.isFlushingPending = false;
+      if (this.pendingSyncUpserts.size > 0 || this.pendingSyncDeletes.size > 0) {
+        this.schedulePendingFlush();
+      }
+    }
+  }
+
+  private async persistToFirestore(collection: string, id: string, data: any): Promise<void> {
+    const key = `${collection}:${id}`;
+    this.mutatedKeys.add(key);
+    this.pendingSyncDeletes.delete(key);
+    const snapshot = JSON.parse(JSON.stringify(data));
+    const ok = await syncDocument(collection, id, snapshot);
+    if (!ok) {
+      this.pendingSyncUpserts.set(key, { collection, id, data: snapshot });
+      this.schedulePendingFlush();
+    } else {
+      this.pendingSyncUpserts.delete(key);
+    }
+  }
+
+  private async persistBatchToFirestore(
+    collection: string,
+    items: Array<{ id: string } & Record<string, any>>
+  ): Promise<void> {
+    if (!items || items.length === 0) return;
+    const snapshots = items.map(item => {
+      const key = `${collection}:${item.id}`;
+      this.mutatedKeys.add(key);
+      this.pendingSyncDeletes.delete(key);
+      return { key, id: item.id, data: JSON.parse(JSON.stringify(item)) };
+    });
+    const ok = await syncDocumentsBatch(
+      collection,
+      snapshots.map(s => s.data)
+    );
+    if (!ok) {
+      for (const s of snapshots) {
+        this.pendingSyncUpserts.set(s.key, { collection, id: s.id, data: s.data });
+      }
+      this.schedulePendingFlush();
+    } else {
+      for (const s of snapshots) {
+        this.pendingSyncUpserts.delete(s.key);
+      }
+    }
+  }
+
+  private async removeFromFirestore(collection: string, id: string): Promise<void> {
+    const key = `${collection}:${id}`;
+    this.mutatedKeys.add(key);
+    this.pendingSyncUpserts.delete(key);
+    const ok = await deleteDocument(collection, id);
+    if (!ok) {
+      this.pendingSyncDeletes.set(key, { collection, id });
+      this.schedulePendingFlush();
+    } else {
+      this.pendingSyncDeletes.delete(key);
     }
   }
 
@@ -266,10 +396,7 @@ class StorageManager {
           }
         });
         this.store.pdes.forEach(p => {
-          const norm = normalizePdeStatus(p.status as string);
-          if ((p.status as string) !== norm) {
-            p.status = norm;
-          }
+          this.ensurePdeHistoryAndCleanup(p);
         });
 
         // Reconciliar catálogo oficial com a versão mais recente extraída dos 6 ficheiros PDF de Barcode (19-11-2026)
@@ -552,14 +679,99 @@ class StorageManager {
     };
   }
 
+  private isRemoteTaskNewer(local: DailyTask, remote: DailyTask): boolean {
+    const localTs = local.updatedAt || local.answeredAt || '';
+    const remoteTs = remote.updatedAt || remote.answeredAt || '';
+    if (remoteTs !== localTs) return remoteTs > localTs;
+    const localHist = local.history?.length || 0;
+    const remoteHist = remote.history?.length || 0;
+    if (remoteHist !== localHist) return remoteHist > localHist;
+    if (local.status === 'POR_ASSINALAR' && remote.status !== 'POR_ASSINALAR') return true;
+    return false;
+  }
+
+  private isRemoteStockNewer(local: StockRecord, remote: StockRecord): boolean {
+    const localTs = local.updatedAt || local.resolvedAt || local.createdAt || '';
+    const remoteTs = remote.updatedAt || remote.resolvedAt || remote.createdAt || '';
+    if (remoteTs !== localTs) return remoteTs > localTs;
+    const localHist = local.history?.length || 0;
+    const remoteHist = remote.history?.length || 0;
+    if (remoteHist !== localHist) return remoteHist > localHist;
+    if (local.status === 'POR_TRATAR' && remote.status !== 'POR_TRATAR') return true;
+    return false;
+  }
+
+  private isRemotePdeNewer(local: PdeRequest, remote: PdeRequest): boolean {
+    const localTs = local.updatedAt || local.resolvedAt || local.submittedAt || '';
+    const remoteTs = remote.updatedAt || remote.resolvedAt || remote.submittedAt || '';
+    if (remoteTs !== localTs) return remoteTs > localTs;
+    const localHist = local.history?.length || 0;
+    const remoteHist = remote.history?.length || 0;
+    if (remoteHist !== localHist) return remoteHist > localHist;
+    if (local.status === 'PENDENTE' && remote.status !== 'PENDENTE') return true;
+    return false;
+  }
+
+  private ensurePdeHistoryAndCleanup(pde: PdeRequest): boolean {
+    let modified = false;
+    const normalized = normalizePdeStatus(pde.status as string);
+    if (pde.status !== normalized) {
+      pde.status = normalized;
+      modified = true;
+    }
+    if ((pde.status === 'RESOLVIDO' || pde.status === 'NAO_CONSIDERADO') && Array.isArray(pde.photos) && pde.photos.length > 0) {
+      pde.photos = [];
+      modified = true;
+    }
+    if (!Array.isArray(pde.history) || pde.history.length === 0) {
+      const rebuilt: PdeHistoryEntry[] = [
+        {
+          timestamp: pde.submittedAt || new Date().toISOString(),
+          authorNumber: pde.submittedByNumber,
+          authorName: pde.submittedByName,
+          action: 'CRIADO',
+          newStatus: 'PENDENTE',
+          details: `Pedido criado (${pde.defectReason}, lote ${pde.batchNumber}${pde.quantityUnits ? `, ${pde.quantityUnits} un.` : ''}).`,
+        },
+      ];
+      if (pde.status !== 'PENDENTE' && pde.resolvedAt) {
+        rebuilt.push({
+          timestamp: pde.resolvedAt,
+          authorNumber: pde.resolvedByNumber || '',
+          authorName: pde.resolvedByName || 'Gestão',
+          action: pde.status === 'RESOLVIDO' ? 'RESOLVIDO' : 'NAO_CONSIDERADO',
+          previousStatus: 'PENDENTE',
+          newStatus: pde.status,
+          details: pde.resolutionNotes
+            ? `${pde.resolutionNotes} (Fotografias removidas da base de dados)`
+            : 'Estado atualizado e fotografias removidas da base de dados.',
+        });
+      }
+      pde.history = rebuilt;
+    }
+    return modified;
+  }
+
   private async hydrateFromFirestore(): Promise<void> {
     let remoteArticlesMap = new Map<string, Article>();
     let hasRemoteSnapshot = false;
+    let isRemoteCompletelyEmpty = false;
     let remoteLaunchCleanup: ReturnType<StorageManager['applyOfficialLaunchReset']> | null = null;
+    const deltaTasksToPush: DailyTask[] = [];
+    const deltaStocksToPush: StockRecord[] = [];
+    const deltaPdesToPush: PdeRequest[] = [];
+
     try {
       const remote = await loadAllFromFirestore();
       if (remote) {
         hasRemoteSnapshot = true;
+        isRemoteCompletelyEmpty =
+          (remote.collaborators?.length || 0) === 0 &&
+          (remote.articles?.length || 0) === 0 &&
+          (remote.tasks?.length || 0) === 0 &&
+          (remote.stocks?.length || 0) === 0 &&
+          (remote.pdes?.length || 0) === 0;
+
         let changed = false;
         const removedSet = new Set(REMOVED_CATALOG_IDS);
         remoteArticlesMap = new Map((remote.articles || []).map(a => [a.id, a]));
@@ -571,6 +783,7 @@ class StorageManager {
           } else {
             const colabMap = new Map(this.store.collaborators.map(c => [c.id, c]));
             for (const rc of remote.collaborators) {
+              if (this.mutatedKeys.has(`collaborators:${rc.id}`)) continue;
               const local = colabMap.get(rc.id);
               if (!local || (rc.updatedAt || '') >= (local.updatedAt || '')) {
                 colabMap.set(rc.id, rc);
@@ -594,6 +807,7 @@ class StorageManager {
         if (remote.articles && remote.articles.length > 0) {
           const artMap = new Map(this.store.articles.map(a => [a.id, a]));
           for (const ra of remote.articles) {
+            if (this.mutatedKeys.has(`articles:${ra.id}`)) continue;
             if (removedSet.has(ra.id) && (ra.updatedAt || '') <= CATALOG_UPDATED_AT) {
               continue;
             }
@@ -607,12 +821,24 @@ class StorageManager {
           changed = true;
         }
 
-        // 3. Tarefas
+        // 3. Tarefas (merge seguro por timestamp para nunca reverter alterações locais mais recentes)
         if (remote.tasks && remote.tasks.length > 0) {
           const taskMap = new Map(this.store.tasks.map(t => [t.id, t]));
+          const remoteTaskMap = new Map<string, DailyTask>();
           for (const rt of remote.tasks) {
-            if (rt.mecanographicNumber !== '56359') {
+            if (rt.mecanographicNumber === '56359') continue;
+            remoteTaskMap.set(rt.id, rt);
+            if (this.mutatedKeys.has(`tasks:${rt.id}`)) continue;
+            const local = taskMap.get(rt.id);
+            if (!local || this.isRemoteTaskNewer(local, rt)) {
               taskMap.set(rt.id, rt);
+            } else if (this.isRemoteTaskNewer(rt, local)) {
+              deltaTasksToPush.push(local);
+            }
+          }
+          for (const local of this.store.tasks) {
+            if (!remoteTaskMap.has(local.id) && (local.updatedAt || local.answeredAt || local.type === 'ADICIONAL')) {
+              deltaTasksToPush.push(local);
             }
           }
           this.store.tasks = Array.from(taskMap.values());
@@ -623,7 +849,7 @@ class StorageManager {
         if (remote.meals && remote.meals.length > 0) {
           const mealMap = new Map(this.store.meals.map(m => [m.id, m]));
           for (const rm of remote.meals) {
-            if (rm.mecanographicNumber !== '56359') {
+            if (rm.mecanographicNumber !== '56359' && !this.mutatedKeys.has(`meals:${rm.id}`)) {
               mealMap.set(rm.id, rm);
             }
           }
@@ -631,33 +857,69 @@ class StorageManager {
           changed = true;
         }
 
-        // 5. Stocks
+        // 5. Stocks (merge seguro por timestamp/histórico para nunca reverter tratamentos locais)
         if (remote.stocks && remote.stocks.length > 0) {
           const stockMap = new Map(this.store.stocks.map(s => [s.id, s]));
+          const remoteStockMap = new Map<string, StockRecord>();
           for (const rs of remote.stocks) {
             rs.status = normalizeStockStatus(rs.status as string);
-            stockMap.set(rs.id, rs);
+            remoteStockMap.set(rs.id, rs);
+            if (this.mutatedKeys.has(`stocks:${rs.id}`)) continue;
+            const local = stockMap.get(rs.id);
+            if (!local || this.isRemoteStockNewer(local, rs)) {
+              stockMap.set(rs.id, rs);
+            } else if (this.isRemoteStockNewer(rs, local)) {
+              deltaStocksToPush.push(local);
+            }
+          }
+          for (const local of this.store.stocks) {
+            if (!remoteStockMap.has(local.id)) {
+              deltaStocksToPush.push(local);
+            }
           }
           this.store.stocks = Array.from(stockMap.values());
           changed = true;
         }
 
-        // 6. PDEs
+        // 6. PDEs (merge seguro preservando histórico e removendo fotos de concluídos)
         if (remote.pdes && remote.pdes.length > 0) {
           const pdeMap = new Map(this.store.pdes.map(p => [p.id, p]));
+          const remotePdeMap = new Map<string, PdeRequest>();
           for (const rp of remote.pdes) {
-            rp.status = normalizePdeStatus(rp.status as string);
-            pdeMap.set(rp.id, rp);
+            this.ensurePdeHistoryAndCleanup(rp);
+            remotePdeMap.set(rp.id, rp);
+            if (this.mutatedKeys.has(`pdes:${rp.id}`)) continue;
+            const local = pdeMap.get(rp.id);
+            if (!local || this.isRemotePdeNewer(local, rp)) {
+              pdeMap.set(rp.id, rp);
+            } else if (this.isRemotePdeNewer(rp, local)) {
+              deltaPdesToPush.push(local);
+            }
+          }
+          for (const local of this.store.pdes) {
+            this.ensurePdeHistoryAndCleanup(local);
+            if (!remotePdeMap.has(local.id)) {
+              deltaPdesToPush.push(local);
+            }
           }
           this.store.pdes = Array.from(pdeMap.values());
           changed = true;
+        } else {
+          for (const local of this.store.pdes) {
+            this.ensurePdeHistoryAndCleanup(local);
+            deltaPdesToPush.push(local);
+          }
         }
 
-        // 7. Notificações
+        // 7. Notificações (preservar estado "lido" local se já foi marcada como lida)
         if (remote.notifications && remote.notifications.length > 0) {
           const notifMap = new Map(this.store.notifications.map(n => [n.id, n]));
           for (const rn of remote.notifications) {
-            notifMap.set(rn.id, rn);
+            if (this.mutatedKeys.has(`notifications:${rn.id}`)) continue;
+            const local = notifMap.get(rn.id);
+            if (!local || (!local.read && rn.read)) {
+              notifMap.set(rn.id, rn);
+            }
           }
           this.store.notifications = Array.from(notifMap.values());
           changed = true;
@@ -667,22 +929,12 @@ class StorageManager {
         if (remote.imports && remote.imports.length > 0) {
           const importMap = new Map(this.store.imports.map(i => [i.id, i]));
           for (const ri of remote.imports) {
-            importMap.set(ri.id, ri);
+            if (!this.mutatedKeys.has(`imports:${ri.id}`)) {
+              importMap.set(ri.id, ri);
+            }
           }
           this.store.imports = Array.from(importMap.values());
           this.normalizeImportPrecedence();
-          changed = true;
-        }
-
-        // 9. Auditoria
-        if (remote.audits && remote.audits.length > 0) {
-          const auditMap = new Map(this.store.audits.map(a => [a.id, a]));
-          for (const ra of remote.audits) {
-            auditMap.set(ra.id, ra);
-          }
-          this.store.audits = Array.from(auditMap.values()).sort(
-            (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-          );
           changed = true;
         }
 
@@ -750,8 +1002,19 @@ class StorageManager {
       console.warn('[Storage] Erro ao sincronizar a partir do Firestore:', err);
     }
 
-    // Sincronizar diferenças do catálogo e limpeza oficial com o Firestore
-    const syncCatalogDeltaToFirestore = async () => {
+    // Sincronizar APENAS diferenças reais (nunca reescrever a base de dados inteira no arranque para poupar quota do Firebase)
+    const syncDeltaToFirestore = async () => {
+      if (!hasRemoteSnapshot) {
+        // Sem ligação/snapshot remoto (timeout ou quota): não fazer gravações em massa no arranque
+        return;
+      }
+
+      if (isRemoteCompletelyEmpty) {
+        console.log('[Firebase] Base de dados remota vazia — a efetuar sementeira inicial.');
+        await syncAllToFirestore(this.store, { includeArticles: true });
+        return;
+      }
+
       if (remoteLaunchCleanup) {
         if (remoteLaunchCleanup.deletedStockIds.length > 0) {
           await deleteDocumentsBatch('stocks', remoteLaunchCleanup.deletedStockIds);
@@ -771,17 +1034,9 @@ class StorageManager {
         if (remoteLaunchCleanup.deletedImportIds.length > 0) {
           await deleteDocumentsBatch('imports', remoteLaunchCleanup.deletedImportIds);
         }
-        if (remoteLaunchCleanup.deletedAuditIds.length > 0) {
-          await deleteDocumentsBatch('audits', remoteLaunchCleanup.deletedAuditIds);
-        }
         if (remoteLaunchCleanup.resetTasks.length > 0) {
           await syncDocumentsBatch('tasks', remoteLaunchCleanup.resetTasks);
         }
-      }
-
-      if (!hasRemoteSnapshot) {
-        await syncAllToFirestore(this.store, { includeArticles: false });
-        return;
       }
 
       const localArtMap = new Map(this.store.articles.map(a => [a.id, a]));
@@ -811,11 +1066,20 @@ class StorageManager {
         console.log(`[Firebase] Catálogo sincronizado: ${articleIdsToDelete.length} artigos descontinuados removidos.`);
       }
 
-      await syncAllToFirestore(this.store, { includeArticles: false });
+      // Enviar apenas registos locais comprovadamente mais recentes que a nuvem (ex: após falha temporária anterior)
+      if (deltaTasksToPush.length > 0) {
+        await this.persistBatchToFirestore('tasks', deltaTasksToPush);
+      }
+      if (deltaStocksToPush.length > 0) {
+        await this.persistBatchToFirestore('stocks', deltaStocksToPush);
+      }
+      if (deltaPdesToPush.length > 0) {
+        await this.persistBatchToFirestore('pdes', deltaPdesToPush);
+      }
     };
 
-    syncCatalogDeltaToFirestore().catch(err => {
-      console.warn('[Firebase] Erro ao sincronizar com Firestore:', err);
+    syncDeltaToFirestore().catch(err => {
+      console.warn('[Firebase] Erro ao sincronizar diferenças com Firestore:', err);
     });
   }
 
@@ -832,7 +1096,7 @@ class StorageManager {
     }
   }
 
-  // --- Auditoria ---
+  // --- Auditoria (armazenamento local limitado a 500 registos para reduzir ~50% das gravações no Firestore) ---
   public logAudit(authorNumber: string, authorName: string, action: string, entity: string, details: string) {
     const entry: AuditLog = {
       id: `audit-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
@@ -844,10 +1108,10 @@ class StorageManager {
       details,
     };
     this.store.audits.unshift(entry);
-    this.save();
-    if (entry.action !== 'BOOTSTRAP') {
-      syncDocument('audits', entry.id, entry);
+    if (this.store.audits.length > 500) {
+      this.store.audits.length = 500;
     }
+    this.save();
   }
 
   public getAudits(): AuditLog[] {
@@ -1449,14 +1713,14 @@ class StorageManager {
     });
   }
 
-  public addAdditionalTask(
+  public async addAdditionalTask(
     collaboratorNumber: string,
     date: string,
     description: string,
     time: string | undefined,
     author: Collaborator,
     ipaPoints?: TaskIpaPoints
-  ): { success: boolean; error?: string; task?: DailyTask } {
+  ): Promise<{ success: boolean; error?: string; task?: DailyTask }> {
     const colab = this.getCollaboratorByNumber(collaboratorNumber);
     if (!colab) return { success: false, error: 'Colaborador não encontrado.' };
     if (colab.role === 'ADMIN' || colab.role === 'ADMIN_2' || colab.role === 'GESTOR_STOCKS_PDE') {
@@ -1479,6 +1743,7 @@ class StorageManager {
       return { success: false, error: sanitizedIpa.error };
     }
 
+    const now = new Date().toISOString();
     const newTask: DailyTask = {
       id: `task-add-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
       collaboratorId: colab.id,
@@ -1491,6 +1756,7 @@ class StorageManager {
       time: time?.trim() || undefined,
       ipaPoints: sanitizedIpa.value,
       status: 'POR_ASSINALAR',
+      updatedAt: now,
       history: [],
     };
 
@@ -1506,8 +1772,8 @@ class StorageManager {
       'Tarefa',
       `Atribuída a ${colab.name} em ${date}: ${description}${ipaAuditSuffix}`
     );
-    this.save();
-    syncDocument('tasks', newTask.id, newTask);
+
+    const syncOps: Promise<any>[] = [this.persistToFirestore('tasks', newTask.id, newTask)];
 
     // Criar notificação na app para o colaborador destinatário (quando atribuída por admin/outro colaborador)
     if (author.mecanographicNumber !== colab.mecanographicNumber) {
@@ -1522,23 +1788,24 @@ class StorageManager {
         message: `${author.name} atribuiu-lhe uma nova tarefa para ${date}: "${description.trim()}"${time ? ` às ${time}` : ''}.`,
         taskId: newTask.id,
         date,
-        createdAt: new Date().toISOString(),
+        createdAt: now,
         read: false,
       };
       this.store.notifications.push(notification);
       this.save();
-      syncDocument('notifications', notification.id, notification);
+      syncOps.push(this.persistToFirestore('notifications', notification.id, notification));
     }
 
+    await this.waitBrieflyForFirestore(Promise.all(syncOps));
     return { success: true, task: newTask };
   }
 
-  public updateTaskStatus(
+  public async updateTaskStatus(
     taskId: string,
     status: TaskStatus,
     observation: string | undefined,
     user: Collaborator
-  ): { success: boolean; error?: string; task?: DailyTask } {
+  ): Promise<{ success: boolean; error?: string; task?: DailyTask }> {
     const task = this.store.tasks.find(t => t.id === taskId);
     if (!task) return { success: false, error: 'Tarefa não encontrada.' };
 
@@ -1555,9 +1822,16 @@ class StorageManager {
       };
     }
 
+    const nextObservation = observation?.trim() || undefined;
+    // Evitar gravações redundantes no Firestore quando não há mudança real
+    if (task.status === status && (task.observation || undefined) === nextObservation) {
+      return { success: true, task };
+    }
+
     const previousStatus = task.status;
     const answeredAt = new Date().toISOString();
 
+    if (!Array.isArray(task.history)) task.history = [];
     task.history.push({
       status: previousStatus,
       observation: task.observation,
@@ -1566,21 +1840,21 @@ class StorageManager {
     });
 
     task.status = status;
-    task.observation = observation?.trim() || undefined;
+    task.observation = nextObservation;
     task.answeredAt = answeredAt;
     task.answeredBy = user.name;
+    task.updatedAt = answeredAt;
 
     this.logAudit(user.mecanographicNumber, user.name, 'ASSINALAR_TAREFA', 'Tarefa', `Tarefa "${task.description}" alterada para ${status}`);
-    this.save();
-    syncDocument('tasks', task.id, task);
+    await this.waitBrieflyForFirestore(this.persistToFirestore('tasks', task.id, task));
     return { success: true, task };
   }
 
-  public updateTaskDetails(
+  public async updateTaskDetails(
     taskId: string,
     data: { description?: string; time?: string; ipaPoints?: TaskIpaPoints },
     user: Collaborator
-  ): { success: boolean; error?: string; task?: DailyTask } {
+  ): Promise<{ success: boolean; error?: string; task?: DailyTask }> {
     const task = this.store.tasks.find(t => t.id === taskId);
     if (!task) return { success: false, error: 'Tarefa não encontrada.' };
 
@@ -1609,17 +1883,17 @@ class StorageManager {
     if (data.time !== undefined) {
       task.time = data.time.trim() || undefined;
     }
+    task.updatedAt = new Date().toISOString();
 
     this.logAudit(user.mecanographicNumber, user.name, 'EDITAR_TAREFA', 'Tarefa', `Tarefa "${task.id}" editada: ${task.description}`);
-    this.save();
-    syncDocument('tasks', task.id, task);
+    await this.waitBrieflyForFirestore(this.persistToFirestore('tasks', task.id, task));
     return { success: true, task };
   }
 
-  public deleteTask(
+  public async deleteTask(
     taskId: string,
     user: Collaborator
-  ): { success: boolean; error?: string } {
+  ): Promise<{ success: boolean; error?: string }> {
     const index = this.store.tasks.findIndex(t => t.id === taskId);
     if (index === -1) return { success: false, error: 'Tarefa não encontrada.' };
     const task = this.store.tasks[index];
@@ -1637,8 +1911,7 @@ class StorageManager {
 
     this.store.tasks.splice(index, 1);
     this.logAudit(user.mecanographicNumber, user.name, 'ELIMINAR_TAREFA', 'Tarefa', `Tarefa "${task.description}" de ${task.collaboratorName} removida.`);
-    this.save();
-    deleteDocument('tasks', taskId);
+    await this.waitBrieflyForFirestore(this.removeFromFirestore('tasks', taskId));
     return { success: true };
   }
 
@@ -1825,7 +2098,7 @@ class StorageManager {
     return this.store.stocks.find(s => s.id === id);
   }
 
-  public createStockRecord(
+  public async createStockRecord(
     payload: {
       articleId: string;
       type: 'EXCESSO' | 'ROTURA';
@@ -1838,7 +2111,7 @@ class StorageManager {
       needsReview?: boolean;
     },
     author: Collaborator
-  ): { success: boolean; error?: string; record?: StockRecord; warning?: string } {
+  ): Promise<{ success: boolean; error?: string; record?: StockRecord; warning?: string }> {
     if (author.role === 'GESTOR_STOCKS_PDE') {
       return {
         success: false,
@@ -1951,14 +2224,16 @@ class StorageManager {
     }
 
     this.save();
-    syncDocument('stocks', newRecord.id, newRecord);
-    for (const n of createdNotifications) {
-      syncDocument('notifications', n.id, n);
-    }
+    await this.waitBrieflyForFirestore(
+      Promise.all([
+        this.persistToFirestore('stocks', newRecord.id, newRecord),
+        this.persistBatchToFirestore('notifications', createdNotifications),
+      ])
+    );
     return { success: true, record: newRecord, warning };
   }
 
-  public updateStockRecord(
+  public async updateStockRecord(
     id: string,
     payload: {
       treatmentDate?: string;
@@ -1972,7 +2247,7 @@ class StorageManager {
       observation?: string;
     },
     user: Collaborator
-  ): { success: boolean; error?: string; record?: StockRecord } {
+  ): Promise<{ success: boolean; error?: string; record?: StockRecord }> {
     const record = this.store.stocks.find(s => s.id === id);
     if (!record) return { success: false, error: 'Registo de stock não encontrado.' };
 
@@ -2064,6 +2339,7 @@ class StorageManager {
     }
 
     record.updatedAt = now;
+    if (!Array.isArray(record.history)) record.history = [];
     record.history.push({
       timestamp: now,
       authorName: user.name,
@@ -2078,8 +2354,7 @@ class StorageManager {
       'Stock',
       `Atualizado registo [${record.articleSku}]: ${changes.join('; ')}`
     );
-    this.save();
-    syncDocument('stocks', record.id, record);
+    await this.waitBrieflyForFirestore(this.persistToFirestore('stocks', record.id, record));
     return { success: true, record };
   }
 
@@ -2100,11 +2375,17 @@ class StorageManager {
     const period: ReportPeriod = filters?.period || 'DIA';
     const reportScope: ReportScope = filters?.reportScope || 'TODOS';
 
-    // Determinar prefixo de filtragem temporal e etiqueta legível
+    // Determinar filtragem temporal e etiqueta legível
     let matchPrefix = date;
     let periodLabel = date;
+    let periodWeekRange: { weekStart: string; weekEnd: string; weekLabel: string } | null = null;
 
-    if (period === 'MES') {
+    if (period === 'SEMANA') {
+      const baseDay = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : getLisbonDateTimeParts().dateStr;
+      const refYear = Number(baseDay.slice(0, 4)) || getLisbonDateTimeParts().year;
+      periodWeekRange = getWeekBoundsFromDate(baseDay, refYear);
+      periodLabel = `${periodWeekRange.weekLabel} (${refYear})`;
+    } else if (period === 'MES') {
       matchPrefix = date.slice(0, 7); // YYYY-MM
       const parts = matchPrefix.split('-');
       const y = parts[0];
@@ -2126,6 +2407,10 @@ class StorageManager {
 
     const matchesPeriod = (d?: string) => {
       if (!d) return false;
+      if (period === 'SEMANA' && periodWeekRange) {
+        const dayPart = d.slice(0, 10);
+        return dayPart >= periodWeekRange.weekStart && dayPart <= periodWeekRange.weekEnd;
+      }
       return d.startsWith(matchPrefix);
     };
 
@@ -2150,14 +2435,16 @@ class StorageManager {
 
     const previousPendingRecords = allMatches.filter(r => {
       if (r.status !== 'POR_TRATAR') return false;
-      if (period === 'MES') {
+      if (period === 'SEMANA' && periodWeekRange) {
+        return r.treatmentDate < periodWeekRange.weekStart && r.registrationDate < periodWeekRange.weekStart;
+      } else if (period === 'MES') {
         const startOfMonth = `${matchPrefix}-01`;
         return r.treatmentDate < startOfMonth && r.registrationDate < startOfMonth;
       } else if (period === 'ANO') {
         const startOfYear = `${matchPrefix}-01-01`;
         return r.treatmentDate < startOfYear && r.registrationDate < startOfYear;
       }
-      return r.treatmentDate < date && r.registrationDate < date;
+      return r.treatmentDate < matchPrefix && r.registrationDate < matchPrefix;
     });
 
     const distinctExcessArticles = new Set(dayExcessRecords.map(r => r.articleId)).size;
@@ -2654,7 +2941,7 @@ class StorageManager {
     return list.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
   }
 
-  public createPde(
+  public async createPde(
     data: {
       articleId: string;
       batchNumber: string;
@@ -2666,7 +2953,7 @@ class StorageManager {
       photos?: string[];
     },
     user: Collaborator
-  ): { success: boolean; pde?: PdeRequest; error?: string } {
+  ): Promise<{ success: boolean; pde?: PdeRequest; error?: string }> {
     if (user.role === 'GESTOR_STOCKS_PDE') {
       return {
         success: false,
@@ -2706,6 +2993,9 @@ class StorageManager {
 
     // Limite estrito de 5 fotos
     const rawPhotos = Array.isArray(data.photos) ? data.photos.slice(0, 5) : [];
+    const now = new Date().toISOString();
+    const batchUpper = data.batchNumber.trim().toUpperCase();
+    const qtyLabel = parsedQuantityUnits ? `, Qtd: ${parsedQuantityUnits} un.` : '';
 
     const newPde: PdeRequest = {
       id: `pde-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
@@ -2715,7 +3005,7 @@ class StorageManager {
       category: article.category,
       unit: article.unit,
       quantityUnits: parsedQuantityUnits,
-      batchNumber: data.batchNumber.trim().toUpperCase(),
+      batchNumber: batchUpper,
       arrivalDate: data.arrivalDate,
       expirationDate: data.expirationDate,
       defectReason: data.defectReason,
@@ -2723,11 +3013,20 @@ class StorageManager {
       photos: rawPhotos,
       submittedByNumber: user.mecanographicNumber,
       submittedByName: user.name,
-      submittedAt: new Date().toISOString(),
+      submittedAt: now,
+      updatedAt: now,
       status: 'PENDENTE',
+      history: [
+        {
+          timestamp: now,
+          authorNumber: user.mecanographicNumber,
+          authorName: user.name,
+          action: 'CRIADO',
+          newStatus: 'PENDENTE',
+          details: `Pedido criado para [${article.sku}] ${article.description} (Lote: ${batchUpper}${qtyLabel}, Motivo: ${data.defectReason}, ${rawPhotos.length} fotos).`,
+        },
+      ],
     };
-
-    const qtyLabel = newPde.quantityUnits ? `, Qtd: ${newPde.quantityUnits} un.` : '';
 
     this.store.pdes.unshift(newPde);
     this.logAudit(
@@ -2766,66 +3065,105 @@ class StorageManager {
     }
 
     this.saveDirect();
-    syncDocument('pdes', newPde.id, newPde);
-    for (const n of pdeNotifications) {
-      syncDocument('notifications', n.id, n);
-    }
+    await this.waitBrieflyForFirestore(
+      Promise.all([
+        this.persistToFirestore('pdes', newPde.id, newPde),
+        this.persistBatchToFirestore('notifications', pdeNotifications),
+      ])
+    );
 
     return { success: true, pde: newPde };
   }
 
-  public updatePdeStatus(
+  public async updatePdeStatus(
     id: string,
     update: {
       status: PdeStatus;
       resolutionNotes?: string;
     },
     user: Collaborator
-  ): { success: boolean; pde?: PdeRequest; error?: string } {
+  ): Promise<{ success: boolean; pde?: PdeRequest; error?: string }> {
     const pde = this.store.pdes.find(p => p.id === id);
     if (!pde) {
       return { success: false, error: 'Pedido de PDE não encontrado.' };
     }
 
+    this.ensurePdeHistoryAndCleanup(pde);
     const prevStatus = pde.status;
-    pde.status = update.status;
+    const now = new Date().toISOString();
+    const cleanedNotes = update.resolutionNotes?.trim() || undefined;
+    const photosRemovedCount = Array.isArray(pde.photos) ? pde.photos.length : 0;
 
-    // REGRA ESTRITA DO UTILIZADOR: "as fotos são apagadas da base de dado no momento em que o processo é dado como resolvido pelos administradores"
-    if (update.status === 'RESOLVIDO') {
-      pde.photos = []; // FOTOS APAGADAS DA BASE DE DADOS
-      pde.resolvedAt = new Date().toISOString();
+    pde.status = update.status;
+    pde.updatedAt = now;
+
+    // REGRA ESTRITA DO UTILIZADOR:
+    // No pedido PDE a única coisa que se apagam são as fotos depois de o pedido passar ao estado RESOLVIDO ou NAO_CONSIDERADO.
+    // O registo e o seu histórico ficam permanentemente gravados.
+    if (update.status === 'RESOLVIDO' || update.status === 'NAO_CONSIDERADO') {
+      pde.photos = []; // APENAS AS FOTOS SÃO APAGADAS DA BASE DE DADOS
+      pde.resolvedAt = now;
       pde.resolvedByNumber = user.mecanographicNumber;
       pde.resolvedByName = user.name;
-      pde.resolutionNotes = update.resolutionNotes?.trim() || undefined;
-      pde.resolutionAction = undefined;
-    } else if (update.status === 'NAO_CONSIDERADO') {
-      pde.resolvedAt = new Date().toISOString();
-      pde.resolvedByNumber = user.mecanographicNumber;
-      pde.resolvedByName = user.name;
-      pde.resolutionNotes = update.resolutionNotes?.trim() || undefined;
+      pde.resolutionNotes = cleanedNotes;
       pde.resolutionAction = undefined;
     } else if (update.status === 'PENDENTE') {
       pde.resolvedAt = undefined;
       pde.resolvedByNumber = undefined;
       pde.resolvedByName = undefined;
+      pde.resolutionNotes = cleanedNotes;
       pde.resolutionAction = undefined;
     }
+
+    const actionLabel =
+      update.status === 'RESOLVIDO'
+        ? 'RESOLVIDO'
+        : update.status === 'NAO_CONSIDERADO'
+        ? 'NAO_CONSIDERADO'
+        : 'REABERTO';
+
+    const detailParts: string[] = [`Estado alterado de ${prevStatus} para ${update.status}.`];
+    if (cleanedNotes) {
+      detailParts.push(`Notas: ${cleanedNotes}`);
+    }
+    if (update.status === 'RESOLVIDO' || update.status === 'NAO_CONSIDERADO') {
+      detailParts.push(
+        photosRemovedCount > 0
+          ? `${photosRemovedCount} fotografia(s) removida(s); histórico preservado.`
+          : 'Registo e histórico preservados.'
+      );
+    }
+
+    if (!Array.isArray(pde.history)) pde.history = [];
+    pde.history.push({
+      timestamp: now,
+      authorNumber: user.mecanographicNumber,
+      authorName: user.name,
+      action: actionLabel,
+      previousStatus: prevStatus,
+      newStatus: update.status,
+      details: detailParts.join(' '),
+    });
 
     this.logAudit(
       user.mecanographicNumber,
       user.name,
       'ATUALIZAR_PDE',
       'PDE',
-      `PDE ${pde.id} (${pde.sku}) alterado de ${prevStatus} para ${pde.status} · Tratado por ${user.name} (${user.mecanographicNumber}). ${update.status === 'RESOLVIDO' ? 'Fotografias apagadas da base de dados com sucesso.' : ''}`
+      `PDE ${pde.id} (${pde.sku}) alterado de ${prevStatus} para ${pde.status} · Tratado por ${user.name} (${user.mecanographicNumber}). ${
+        update.status === 'RESOLVIDO' || update.status === 'NAO_CONSIDERADO'
+          ? 'Fotografias apagadas; histórico preservado.'
+          : ''
+      }`
     );
 
     this.saveDirect();
-    syncDocument('pdes', pde.id, pde);
+    await this.waitBrieflyForFirestore(this.persistToFirestore('pdes', pde.id, pde));
 
     return { success: true, pde };
   }
 
-  public deletePde(id: string, user: Collaborator): { success: boolean; error?: string } {
+  public async deletePde(id: string, user: Collaborator): Promise<{ success: boolean; error?: string }> {
     const index = this.store.pdes.findIndex(p => p.id === id);
     if (index === -1) {
       return { success: false, error: 'Pedido de PDE não encontrado.' };
@@ -2848,7 +3186,7 @@ class StorageManager {
     );
 
     this.saveDirect();
-    deleteDocument('pdes', pde.id);
+    await this.waitBrieflyForFirestore(this.removeFromFirestore('pdes', pde.id));
     return { success: true };
   }
 
@@ -3018,27 +3356,30 @@ class StorageManager {
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
-  public markNotificationAsRead(id: string, recipientNumber: string): boolean {
+  public async markNotificationAsRead(id: string, recipientNumber: string): Promise<boolean> {
     const notif = (this.store.notifications || []).find(
       n => n.id === id && n.recipientNumber === recipientNumber
     );
     if (!notif) return false;
+    if (notif.read) return true;
     notif.read = true;
     this.saveDirect();
-    syncDocument('notifications', notif.id, notif);
+    await this.waitBrieflyForFirestore(this.persistToFirestore('notifications', notif.id, notif));
     return true;
   }
 
-  public markAllNotificationsAsRead(recipientNumber: string): boolean {
-    let changed = false;
+  public async markAllNotificationsAsRead(recipientNumber: string): Promise<boolean> {
+    const updated: InAppNotification[] = [];
     for (const notif of this.store.notifications || []) {
       if (notif.recipientNumber === recipientNumber && !notif.read) {
         notif.read = true;
-        syncDocument('notifications', notif.id, notif);
-        changed = true;
+        updated.push(notif);
       }
     }
-    if (changed) this.saveDirect();
+    if (updated.length > 0) {
+      this.saveDirect();
+      await this.waitBrieflyForFirestore(this.persistBatchToFirestore('notifications', updated));
+    }
     return true;
   }
 
@@ -3274,7 +3615,8 @@ class StorageManager {
     const windowInfo = getCollaboratorVisibleWeekWindow();
     const targetColab = mecanographicNumber ? this.getCollaboratorByNumber(mecanographicNumber) : undefined;
     const validSelectedDate = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : windowInfo.todayStr;
-    const selectedBounds = getWeekBoundsFromDate(validSelectedDate, windowInfo.currentYear);
+    const selectedYear = Number(validSelectedDate.slice(0, 4)) || windowInfo.currentYear;
+    const selectedBounds = getWeekBoundsFromDate(validSelectedDate, selectedYear);
 
     const currentWeek = this.getWeeklyTaskCompletion(
       windowInfo.currentWeek.weekStart,

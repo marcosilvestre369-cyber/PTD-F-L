@@ -749,41 +749,49 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
         )}
       </div>
 
-      {/* Indicadores de Cumprimento Semanal (Semana em Vigor) e IPA */}
+      {/* Indicadores de Cumprimento Semanal (Semana do dia consultado) e IPA */}
       {performance && (
         <div className="grid grid-cols-12 gap-2.5 sm:gap-4 items-stretch min-w-0">
-          {/* Cumprimento na Semana em Vigor */}
+          {/* Cumprimento na Semana do dia em consulta */}
           <div
             className={`${
               performance.annualScore?.eligible ? 'col-span-8' : 'col-span-12'
             } min-w-0 bg-surface-card rounded-2xl border border-line p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between gap-3 sm:gap-4`}
           >
             <div className="flex items-start sm:items-baseline justify-between gap-2 sm:gap-4 min-w-0">
-              <span className="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-on-surface-muted leading-tight min-w-0">
-                Cumprimento na Semana em Vigor
-              </span>
+              <div className="min-w-0">
+                <span className="block text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-on-surface-muted leading-tight">
+                  Cumprimento na Semana em Vigor
+                </span>
+                <span className="block text-[10px] sm:text-[11px] font-medium text-on-surface-subtle mt-0.5 truncate">
+                  {performance.selectedWeek.weekLabel}
+                  {performance.selectedWeek.totalTasks > 0
+                    ? ` · ${performance.selectedWeek.completedTasks}/${performance.selectedWeek.totalTasks} tarefas`
+                    : ''}
+                </span>
+              </div>
               <span className="text-xl sm:text-3xl font-bold text-on-surface font-mono tabular-nums tracking-tight leading-none shrink-0">
-                {performance.currentWeek.completionRate}%
+                {performance.selectedWeek.completionRate}%
               </span>
             </div>
 
             <div
               role="progressbar"
-              aria-valuenow={performance.currentWeek.completionRate}
+              aria-valuenow={performance.selectedWeek.completionRate}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-label="Cumprimento na Semana em Vigor"
+              aria-label={`Cumprimento na Semana em Vigor (${performance.selectedWeek.weekLabel})`}
               className="relative w-full h-3 sm:h-3.5 bg-surface-container rounded-full overflow-hidden ring-1 ring-inset ring-line"
             >
               <div
                 className={`h-full rounded-full transition-[width] duration-500 ease-out shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] ${
-                  performance.currentWeek.completionRate >= 80
+                  performance.selectedWeek.completionRate >= 80
                     ? 'bg-success'
-                    : performance.currentWeek.completionRate >= 50
+                    : performance.selectedWeek.completionRate >= 50
                     ? 'bg-amber-brand'
                     : 'bg-danger'
                 }`}
-                style={{ width: `${Math.max(0, Math.min(100, performance.currentWeek.completionRate))}%` }}
+                style={{ width: `${Math.max(0, Math.min(100, performance.selectedWeek.completionRate))}%` }}
               />
               <div
                 aria-hidden="true"

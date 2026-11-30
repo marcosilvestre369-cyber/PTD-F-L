@@ -115,8 +115,58 @@ export function getFirebaseConfigInfo() {
   };
 }
 
-const FIRESTORE_OP_TIMEOUT_MS = 4500;
-const FIRESTORE_HYDRATE_TIMEOUT_MS = 8000;
+const FIRESTORE_OP_TIMEOUT_MS = 12000;
+const FIRESTORE_HYDRATE_TIMEOUT_MS = 20000;
+const FIRESTORE_MAX_DOC_BYTES = 900_000;
+
+let quotaBackoffUntil = 0;
+
+function isQuotaExhaustedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const code = (err as any)?.code ? String((err as any).code) : '';
+  return (
+    code === 'resource-exhausted' ||
+    msg.toLowerCase().includes('resource-exhausted') ||
+    msg.toLowerCase().includes('quota exceeded')
+  );
+}
+
+function noteFirestoreError(label: string, err: unknown) {
+  if (isQuotaExhaustedError(err)) {
+    quotaBackoffUntil = Date.now() + 60_000;
+    console.warn(`[Firebase] Limite de quota atingido em ${label}. Pausa de proteção de 60s ativada.`);
+  } else {
+    console.warn(`[Firebase] Erro em ${label}:`, err);
+  }
+}
+
+export function isFirestoreInQuotaBackoff(): boolean {
+  return Date.now() < quotaBackoffUntil;
+}
+
+/**
+ * Garante que um documento nunca excede o limite de 1 MiB do Firestore
+ * (ex: pedidos PDE com várias fotografias em base64).
+ * Mantém sempre os metadados e o histórico do PDE intactos.
+ */
+function prepareDocumentForFirestore(collectionName: string, docData: any): any {
+  const clean = sanitizeForFirestore(docData);
+  if (collectionName === 'pdes' && clean && Array.isArray(clean.photos) && clean.photos.length > 0) {
+    let serializedBytes = Buffer.byteLength(JSON.stringify(clean), 'utf8');
+    if (serializedBytes > FIRESTORE_MAX_DOC_BYTES) {
+      const trimmedPhotos = [...clean.photos];
+      while (trimmedPhotos.length > 0 && serializedBytes > FIRESTORE_MAX_DOC_BYTES) {
+        trimmedPhotos.pop();
+        serializedBytes = Buffer.byteLength(JSON.stringify({ ...clean, photos: trimmedPhotos }), 'utf8');
+      }
+      console.warn(
+        `[Firebase] Documento PDE ${clean.id} excedia 900KB; sincronizado com ${trimmedPhotos.length}/${clean.photos.length} fotos para garantir gravação do histórico.`
+      );
+      return { ...clean, photos: trimmedPhotos };
+    }
+  }
+  return clean;
+}
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, label: string, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -225,6 +275,7 @@ export async function syncDocumentsBatch(
   items: Array<{ id: string } & Record<string, any>>
 ): Promise<boolean> {
   if (!items || items.length === 0) return true;
+  if (isFirestoreInQuotaBackoff()) return false;
   const firestore = initFirebase();
   if (!firestore) return false;
 
@@ -234,7 +285,7 @@ export async function syncDocumentsBatch(
       const batch = writeBatch(firestore);
       for (const item of chunk) {
         if (!item?.id) continue;
-        batch.set(doc(firestore, collectionName, item.id), sanitizeForFirestore(item));
+        batch.set(doc(firestore, collectionName, item.id), prepareDocumentForFirestore(collectionName, item));
       }
       const ok = await withTimeout(
         batch.commit().then(() => true),
@@ -246,7 +297,7 @@ export async function syncDocumentsBatch(
     }
     return true;
   } catch (err) {
-    console.warn(`[Firebase] Erro ao gravar lote em ${collectionName}:`, err);
+    noteFirestoreError(`syncDocumentsBatch(${collectionName})`, err);
     return false;
   }
 }
@@ -257,6 +308,7 @@ export async function syncDocumentsBatch(
 export async function deleteDocumentsBatch(collectionName: string, ids: string[]): Promise<boolean> {
   const uniqueIds = Array.from(new Set((ids || []).filter(Boolean)));
   if (uniqueIds.length === 0) return true;
+  if (isFirestoreInQuotaBackoff()) return false;
   const firestore = initFirebase();
   if (!firestore) return false;
 
@@ -277,7 +329,7 @@ export async function deleteDocumentsBatch(collectionName: string, ids: string[]
     }
     return true;
   } catch (err) {
-    console.warn(`[Firebase] Erro ao apagar lote em ${collectionName}:`, err);
+    noteFirestoreError(`deleteDocumentsBatch(${collectionName})`, err);
     return false;
   }
 }
@@ -312,7 +364,6 @@ export async function syncAllToFirestore(
       ['pdes', data.pdes || []],
       ['notifications', data.notifications || []],
       ['imports', data.imports || []],
-      ['audits', (data.audits || []).slice(0, 500)],
     ];
 
     if (options?.includeArticles !== false) {
@@ -339,10 +390,11 @@ export async function syncAllToFirestore(
  * Gravação pontual de documento no Firestore (com sanitização automática de undefined)
  */
 export async function syncDocument(collectionName: string, id: string, docData: any): Promise<boolean> {
+  if (isFirestoreInQuotaBackoff()) return false;
   const firestore = initFirebase();
   if (!firestore) return false;
   try {
-    const cleanData = sanitizeForFirestore(docData);
+    const cleanData = prepareDocumentForFirestore(collectionName, docData);
     return await withTimeout(
       setDoc(doc(firestore, collectionName, id), cleanData).then(() => true),
       FIRESTORE_OP_TIMEOUT_MS,
@@ -350,7 +402,7 @@ export async function syncDocument(collectionName: string, id: string, docData: 
       false
     );
   } catch (err) {
-    console.warn(`[Firebase] Erro ao salvar ${collectionName}/${id}:`, err);
+    noteFirestoreError(`syncDocument(${collectionName}/${id})`, err);
     return false;
   }
 }
@@ -359,6 +411,7 @@ export async function syncDocument(collectionName: string, id: string, docData: 
  * Remoção pontual de documento no Firestore
  */
 export async function deleteDocument(collectionName: string, id: string): Promise<boolean> {
+  if (isFirestoreInQuotaBackoff()) return false;
   const firestore = initFirebase();
   if (!firestore) return false;
   try {
@@ -369,7 +422,7 @@ export async function deleteDocument(collectionName: string, id: string): Promis
       false
     );
   } catch (err) {
-    console.warn(`[Firebase] Erro ao apagar ${collectionName}/${id}:`, err);
+    noteFirestoreError(`deleteDocument(${collectionName}/${id})`, err);
     return false;
   }
 }
@@ -439,6 +492,7 @@ export async function loadAllFromFirestore(): Promise<{
 
   try {
     // Carregar em blocos pequenos (máx. 3 coleções em paralelo) para respeitar limites de concorrência
+    // Nota: 'audits' fica apenas em armazenamento local para poupar leituras/gravações diárias no Firestore.
     const collectionNames = [
       'tasks',
       'meals',
@@ -448,7 +502,6 @@ export async function loadAllFromFirestore(): Promise<{
       'collaborators',
       'articles',
       'imports',
-      'audits',
     ] as const;
 
     const loadChunked = async () => {
@@ -482,7 +535,6 @@ export async function loadAllFromFirestore(): Promise<{
       colabsSnap,
       articlesSnap,
       importsSnap,
-      auditsSnap,
     ] = snapshots;
 
     const tasks: DailyTask[] = [];
@@ -533,14 +585,8 @@ export async function loadAllFromFirestore(): Promise<{
       if (data && data.id) imports.push(data);
     });
 
-    const audits: AuditLog[] = [];
-    auditsSnap.forEach(d => {
-      const data = d.data() as AuditLog;
-      if (data && data.id) audits.push(data);
-    });
-
     console.log(
-      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos, ${audits.length} auditorias.`
+      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos.`
     );
 
     return {
@@ -552,10 +598,9 @@ export async function loadAllFromFirestore(): Promise<{
       collaborators,
       articles,
       imports,
-      audits,
     };
   } catch (error) {
-    console.warn('[Firebase] Erro ao carregar dados do Firestore (usando armazenamento local):', error);
+    noteFirestoreError('loadAllFromFirestore', error);
     return null;
   }
 }
