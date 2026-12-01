@@ -20,6 +20,9 @@ import {
   InAppNotification,
   TaskPerformanceResponse,
   TaskIpaPoints,
+  DailySalesEntry,
+  SalesDashboardSummary,
+  SalesPopupResponse,
 } from '../types/index.ts';
 
 const TOKEN_KEY = 'prp_app_session_token';
@@ -606,6 +609,51 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
       timeoutMs: HEAVY_TIMEOUT_MS,
+    });
+  },
+
+  // ---------------- Vendas de Dezembro & Pop-up Diário ----------------
+  async getSalesDashboard(signal?: AbortSignal): Promise<SalesDashboardSummary> {
+    return this.request<SalesDashboardSummary>('/api/sales/dashboard', {
+      dedupeKey: 'sales-dashboard',
+      signal,
+    });
+  },
+
+  async saveDailySales(
+    date: string,
+    amount: number | string
+  ): Promise<{ success: boolean; entry: DailySalesEntry; dashboard: SalesDashboardSummary }> {
+    return this.request<{ success: boolean; entry: DailySalesEntry; dashboard: SalesDashboardSummary }>(
+      '/api/sales/daily',
+      {
+        method: 'POST',
+        body: JSON.stringify({ date, amount }),
+      }
+    );
+  },
+
+  async deleteDailySales(date: string): Promise<{ success: boolean; dashboard: SalesDashboardSummary }> {
+    return this.request<{ success: boolean; dashboard: SalesDashboardSummary }>(
+      `/api/sales/daily/${encodeURIComponent(date)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
+
+  async getSalesPopup(preview = false, signal?: AbortSignal): Promise<SalesPopupResponse> {
+    const qs = preview ? '?preview=true' : '';
+    return this.request<SalesPopupResponse>(`/api/sales/popup${qs}`, {
+      dedupeKey: preview ? 'sales-popup-preview' : 'sales-popup',
+      signal,
+    });
+  },
+
+  async acknowledgeSalesPopup(saleDate: string, saleUpdatedAt: string): Promise<{ success: boolean }> {
+    return this.request<{ success: boolean }>('/api/sales/popup/ack', {
+      method: 'POST',
+      body: JSON.stringify({ saleDate, saleUpdatedAt }),
     });
   },
 };

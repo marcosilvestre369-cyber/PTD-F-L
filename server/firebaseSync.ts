@@ -24,6 +24,8 @@ import type {
   PdeRequest,
   InAppNotification,
   ImportRecord,
+  DailySalesEntry,
+  SalesPopupAck,
 } from '../src/types/index.ts';
 
 export interface DailyStatistic {
@@ -348,6 +350,8 @@ export async function syncAllToFirestore(
     pdes?: PdeRequest[];
     notifications?: InAppNotification[];
     imports?: ImportRecord[];
+    salesEntries?: DailySalesEntry[];
+    salesPopupAcks?: SalesPopupAck[];
   },
   options?: { includeArticles?: boolean }
 ): Promise<boolean> {
@@ -356,6 +360,11 @@ export async function syncAllToFirestore(
 
   try {
     // Executar cada coleção sequencialmente para evitar picos de tarefas simultâneas no processo Node.js
+    const salesDocs: Array<{ id: string } & Record<string, any>> = [
+      ...(data.salesEntries || []).map(e => ({ ...e, docType: 'SALES_ENTRY' })),
+      ...(data.salesPopupAcks || []).map(a => ({ ...a, docType: 'SALES_POPUP_ACK' })),
+    ];
+
     const collectionsToSync: Array<[string, Array<{ id: string } & Record<string, any>>]> = [
       ['collaborators', data.collaborators],
       ['tasks', data.tasks],
@@ -364,6 +373,7 @@ export async function syncAllToFirestore(
       ['pdes', data.pdes || []],
       ['notifications', data.notifications || []],
       ['imports', data.imports || []],
+      ['statistics', salesDocs],
     ];
 
     if (options?.includeArticles !== false) {
@@ -486,6 +496,8 @@ export async function loadAllFromFirestore(): Promise<{
   notifications?: InAppNotification[];
   imports?: ImportRecord[];
   audits?: AuditLog[];
+  salesEntries?: DailySalesEntry[];
+  salesPopupAcks?: SalesPopupAck[];
 } | null> {
   const firestore = initFirebase();
   if (!firestore) return null;
@@ -502,6 +514,7 @@ export async function loadAllFromFirestore(): Promise<{
       'collaborators',
       'articles',
       'imports',
+      'statistics',
     ] as const;
 
     const loadChunked = async () => {
@@ -535,6 +548,7 @@ export async function loadAllFromFirestore(): Promise<{
       colabsSnap,
       articlesSnap,
       importsSnap,
+      statisticsSnap,
     ] = snapshots;
 
     const tasks: DailyTask[] = [];
@@ -585,8 +599,24 @@ export async function loadAllFromFirestore(): Promise<{
       if (data && data.id) imports.push(data);
     });
 
+    const salesEntries: DailySalesEntry[] = [];
+    const salesPopupAcks: SalesPopupAck[] = [];
+    statisticsSnap.forEach(d => {
+      const data = d.data() as any;
+      if (!data || !data.id) return;
+      if (data.docType === 'SALES_ENTRY' || String(data.id).startsWith('sales-day-')) {
+        if (typeof data.date === 'string' && typeof data.amount === 'number') {
+          salesEntries.push(data as DailySalesEntry);
+        }
+      } else if (data.docType === 'SALES_POPUP_ACK' || String(data.id).startsWith('sales-ack-')) {
+        if (typeof data.mecanographicNumber === 'string') {
+          salesPopupAcks.push(data as SalesPopupAck);
+        }
+      }
+    });
+
     console.log(
-      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos.`
+      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos, ${salesEntries.length} vendas diárias.`
     );
 
     return {
@@ -598,6 +628,8 @@ export async function loadAllFromFirestore(): Promise<{
       collaborators,
       articles,
       imports,
+      salesEntries,
+      salesPopupAcks,
     };
   } catch (error) {
     noteFirestoreError('loadAllFromFirestore', error);

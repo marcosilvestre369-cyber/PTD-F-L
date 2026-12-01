@@ -980,6 +980,46 @@ app.get('/api/templates/schedule', authenticateToken, requireRole(['ADMIN']), li
   return res.send(fileBuffer);
 }, { timeoutMs: 30_000, label: 'templates:schedule' }));
 
+// 13. Vendas de Dezembro 2026 (Admin) & Pop-up Diário de Vendas (Colaboradores)
+app.get('/api/sales/dashboard', authenticateToken, requireRole(['ADMIN']), limited((_req, res) => {
+  return res.json(storage.getSalesDashboard());
+}, { label: 'sales:dashboard' }));
+
+app.post('/api/sales/daily', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
+  const { date, amount } = req.body as { date?: string; amount?: number | string };
+  const result = await storage.upsertDailySalesEntry(date || '', amount, req.user!);
+  if (!result.success) {
+    return res.status(400).json({ error: result.error });
+  }
+  return res.json({
+    success: true,
+    entry: result.entry,
+    dashboard: result.dashboard,
+  });
+}, { label: 'sales:upsert' }));
+
+app.delete('/api/sales/daily/:date', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
+  const result = await storage.deleteDailySalesEntry(req.params.date, req.user!);
+  if (!result.success) {
+    return res.status(400).json({ error: result.error });
+  }
+  return res.json({
+    success: true,
+    dashboard: result.dashboard,
+  });
+}, { label: 'sales:delete' }));
+
+app.get('/api/sales/popup', authenticateToken, limited((req, res) => {
+  const preview = req.query.preview === 'true' && req.user!.role === 'ADMIN';
+  return res.json(storage.getSalesPopupForUser(req.user!, preview));
+}, { label: 'sales:popup' }));
+
+app.post('/api/sales/popup/ack', authenticateToken, limited(async (req, res) => {
+  const { saleDate, saleUpdatedAt } = req.body as { saleDate?: string; saleUpdatedAt?: string };
+  const result = await storage.acknowledgeSalesPopup(req.user!, saleDate || '', saleUpdatedAt || '');
+  return res.json(result);
+}, { label: 'sales:popup-ack' }));
+
 // Gestão centralizada de erros da API (timeouts, fila cheia, erros inesperados)
 app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (res.headersSent || res.writableEnded) {

@@ -16,6 +16,7 @@ import {
   Sun,
   Moon,
   Sprout,
+  TrendingUp,
 } from 'lucide-react';
 import brandIconImg from '../assets/images/fresh_produce_brand_icon_1796066674915.jpg';
 
@@ -27,8 +28,8 @@ interface AvailableDate {
 
 interface NavbarProps {
   currentUser: Collaborator;
-  activeTab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'admin';
-  onTabChange: (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'admin') => void;
+  activeTab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'admin';
+  onTabChange: (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'admin') => void;
   selectedDate: string;
   onDateChange: (date: string) => void;
   availableDates: AvailableDate[];
@@ -213,7 +214,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   const navItems: Array<{
-    id: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'admin';
+    id: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'admin';
     label: string;
     icon: React.ComponentType<{ className?: string }>;
     visible: boolean;
@@ -222,6 +223,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'stocks', label: 'Stocks', icon: ShoppingBasket, visible: true },
     { id: 'pde', label: 'PDE', icon: Apple, visible: true },
     { id: 'relatorio', label: 'Relatórios', icon: BarChart3, visible: isAnyAdmin },
+    { id: 'vendas', label: 'Vendas', icon: TrendingUp, visible: isAdmin },
     { id: 'admin', label: 'Administração', icon: ShieldCheck, visible: isAdmin },
   ];
 

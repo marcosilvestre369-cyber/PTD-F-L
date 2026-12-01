@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
-import { Collaborator } from './types/index.ts';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Collaborator, CollaboratorSalesPopupData } from './types/index.ts';
 import { api } from './services/api.ts';
 import { getTodayDateString } from './utils/date.ts';
 import { Navbar } from './components/Navbar.tsx';
@@ -14,6 +14,8 @@ import { StocksView } from './components/StocksView.tsx';
 import { PdeView } from './components/PdeView.tsx';
 import { DailyReportView } from './components/DailyReportView.tsx';
 import { AdminView } from './components/AdminView.tsx';
+import { SalesView } from './components/SalesView.tsx';
+import { SalesPopupModal } from './components/SalesPopupModal.tsx';
 import { Leaf } from 'lucide-react';
 
 interface AvailableDate {
@@ -25,9 +27,11 @@ interface AvailableDate {
 export default function App() {
   const [currentUser, setCurrentUser] = useState<Collaborator | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
-  const [activeTab, setActiveTab] = useState<'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'admin'>('tarefas');
+  const [activeTab, setActiveTab] = useState<'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'admin'>('tarefas');
   const [availableDates, setAvailableDates] = useState<AvailableDate[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>(getTodayDateString());
+  const [salesPopupData, setSalesPopupData] = useState<CollaboratorSalesPopupData | null>(null);
+  const [isClosingSalesPopup, setIsClosingSalesPopup] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')) {
       return 'dark';
@@ -124,17 +128,83 @@ export default function App() {
   const handleLogout = async () => {
     await api.logout();
     setCurrentUser(null);
+    setSalesPopupData(null);
     setActiveTab('tarefas');
   };
 
-  const handleTabChange = (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'admin') => {
+  const checkCollaboratorSalesPopup = useCallback(async (signal?: AbortSignal) => {
+    if (!currentUser || currentUser.role !== 'COLABORADOR') return;
+    try {
+      const res = await api.getSalesPopup(false, signal);
+      if (res.shouldShow && res.popup) {
+        setSalesPopupData(prev => {
+          if (
+            prev &&
+            prev.saleDate === res.popup!.saleDate &&
+            prev.saleUpdatedAt === res.popup!.saleUpdatedAt
+          ) {
+            return prev;
+          }
+          return res.popup;
+        });
+      }
+    } catch (err) {
+      if (!api.isAbortError(err)) {
+        console.warn('Erro ao verificar pop-up diário de vendas:', err);
+      }
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'COLABORADOR') {
+      setSalesPopupData(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    void checkCollaboratorSalesPopup(controller.signal);
+
+    const interval = window.setInterval(() => {
+      if (!document.hidden) {
+        void checkCollaboratorSalesPopup();
+      }
+    }, 60_000);
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        void checkCollaboratorSalesPopup();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [currentUser, checkCollaboratorSalesPopup]);
+
+  const handleCloseSalesPopup = async () => {
+    if (!salesPopupData || isClosingSalesPopup) return;
+    setIsClosingSalesPopup(true);
+    try {
+      await api.acknowledgeSalesPopup(salesPopupData.saleDate, salesPopupData.saleUpdatedAt);
+    } catch (err) {
+      console.warn('Erro ao registar fecho do pop-up de vendas:', err);
+    } finally {
+      setSalesPopupData(null);
+      setIsClosingSalesPopup(false);
+    }
+  };
+
+  const handleTabChange = (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'admin') => {
     // Gestor de Stocks & PDE só tem acesso a stocks e pde
     if (currentUser?.role === 'GESTOR_STOCKS_PDE') {
       if (tab !== 'stocks' && tab !== 'pde') {
         return;
       }
-    } else if (tab === 'admin' && currentUser?.role !== 'ADMIN') {
-      // Apenas Administrador principal pode aceder à aba de administração
+    } else if ((tab === 'admin' || tab === 'vendas') && currentUser?.role !== 'ADMIN') {
+      // Apenas Administrador principal pode aceder às abas de administração e vendas
       return;
     } else if (tab === 'relatorio' && currentUser?.role !== 'ADMIN' && currentUser?.role !== 'ADMIN_2') {
       // Apenas Administrador e Administrador 2 podem aceder à aba de relatórios
@@ -149,7 +219,7 @@ export default function App() {
       if (activeTab !== 'stocks' && activeTab !== 'pde') {
         setActiveTab('stocks');
       }
-    } else if (activeTab === 'admin' && currentUser?.role !== 'ADMIN') {
+    } else if ((activeTab === 'admin' || activeTab === 'vendas') && currentUser?.role !== 'ADMIN') {
       setActiveTab('tarefas');
     } else if (activeTab === 'relatorio' && currentUser?.role !== 'ADMIN' && currentUser?.role !== 'ADMIN_2') {
       setActiveTab('tarefas');
@@ -204,6 +274,10 @@ export default function App() {
           <DailyReportView currentUser={currentUser} selectedDate={selectedDate} />
         )}
 
+        {activeTab === 'vendas' && currentUser.role === 'ADMIN' && (
+          <SalesView currentUser={currentUser} />
+        )}
+
         {activeTab === 'admin' && currentUser.role === 'ADMIN' && (
           <AdminView
             currentUser={currentUser}
@@ -212,6 +286,15 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Pop-up Diário Obrigatório de Vendas (Colaboradores) */}
+      {currentUser.role === 'COLABORADOR' && salesPopupData && (
+        <SalesPopupModal
+          data={salesPopupData}
+          onClose={handleCloseSalesPopup}
+          isClosing={isClosingSalesPopup}
+        />
+      )}
 
       {/* Rodapé Operacional */}
       <footer className="border-t border-line bg-surface-card py-4">

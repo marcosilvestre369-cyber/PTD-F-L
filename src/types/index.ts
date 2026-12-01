@@ -395,4 +395,90 @@ export interface InAppNotification {
   read: boolean;
 }
 
+export interface DailySalesEntry {
+  id: string; // sales-day-YYYY-MM-DD
+  docType?: 'SALES_ENTRY';
+  date: string; // 2026-12-01 .. 2026-12-31
+  amount: number; // EUR
+  updatedAt: string; // ISO String
+  updatedByNumber: string;
+  updatedByName: string;
+}
 
+export interface SalesPopupAck {
+  id: string; // sales-ack-{mecanographicNumber}
+  docType?: 'SALES_POPUP_ACK';
+  mecanographicNumber: string;
+  lastSeenSaleDate: string; // YYYY-MM-DD
+  lastSeenSaleUpdatedAt: string; // ISO String
+  seenAt: string; // ISO String
+}
+
+export interface SalesDayRow {
+  day: number;
+  date2025: string;
+  date2026: string;
+  sales2025: number;
+  cumulative2025: number;
+  sales2026: number | null;
+  cumulative2026: number | null;
+  dayGrowthAmount: number | null;
+  dayGrowthPct: number | null;
+  cumulativeGrowthAmount: number | null;
+  cumulativeGrowthPct: number | null;
+  updatedAt?: string;
+  updatedByName?: string;
+}
+
+export interface SalesDashboardSummary {
+  year: number;
+  month: number;
+  suggestedYesterdayDate: string;
+  todayDate: string;
+  december2025Total: number;
+  december2026Total: number;
+  decemberTarget: number;
+  decemberRemaining: number;
+  decemberSurplus: number;
+  decemberProgressPct: number;
+  annualBaseNov: number;
+  annual2026Total: number;
+  annualTarget: number;
+  annualRemaining: number;
+  annualSurplus: number;
+  annualProgressPct: number;
+  enteredDaysCount: number;
+  comparable2025Total: number;
+  cumulative2025ToLastEntered: number;
+  cumulativeGrowthAmount: number | null;
+  cumulativeGrowthPct: number | null;
+  latestDay: SalesDayRow | null;
+  days: SalesDayRow[];
+}
+
+export interface CollaboratorSalesPopupData {
+  saleDate: string;
+  saleUpdatedAt: string;
+  saleDaySales2026: number;
+  saleDaySales2025: number;
+  dayGrowthAmount: number;
+  dayGrowthPct: number | null;
+  december2026Total: number;
+  decemberTarget: number;
+  decemberRemaining: number;
+  decemberSurplus: number;
+  decemberProgressPct: number;
+  annualBaseNov: number;
+  annual2026Total: number;
+  annualTarget: number;
+  annualRemaining: number;
+  annualSurplus: number;
+  annualProgressPct: number;
+  enteredDaysCount: number;
+  cumulativeGrowthPct: number | null;
+}
+
+export interface SalesPopupResponse {
+  shouldShow: boolean;
+  popup: CollaboratorSalesPopupData | null;
+}

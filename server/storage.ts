@@ -24,7 +24,15 @@ import type {
   WeeklyTaskCompletion,
   CollaboratorAnnualScore,
   TaskPerformanceResponse,
+  DailySalesEntry,
+  SalesPopupAck,
+  SalesDashboardSummary,
+  SalesPopupResponse,
 } from '../src/types/index.ts';
+import {
+  buildSalesDashboardSummary,
+  buildCollaboratorSalesPopupData,
+} from './salesData.ts';
 import {
   DEFAULT_IPA_LEVEL,
   IPA_FINAL_MULTIPLIER,
@@ -179,6 +187,8 @@ interface AppStore {
   audits: AuditLog[];
   pdes: PdeRequest[];
   notifications: InAppNotification[];
+  salesEntries: DailySalesEntry[];
+  salesPopupAcks: SalesPopupAck[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -206,6 +216,8 @@ class StorageManager {
       audits: [],
       pdes: [],
       notifications: [],
+      salesEntries: [],
+      salesPopupAcks: [],
     };
     this.init();
   }
@@ -370,6 +382,8 @@ class StorageManager {
         this.store.audits = this.store.audits || [];
         this.store.pdes = this.store.pdes || [];
         this.store.notifications = this.store.notifications || [];
+        this.store.salesEntries = this.store.salesEntries || [];
+        this.store.salesPopupAcks = this.store.salesPopupAcks || [];
 
         // Requisito: Administrador Marco Silvestre não está presente nas tarefas operacionais de loja
         this.store.tasks = this.store.tasks.filter(t => t.mecanographicNumber !== '56359');
@@ -457,6 +471,8 @@ class StorageManager {
           ],
           pdes: [],
           notifications: [],
+          salesEntries: [],
+          salesPopupAcks: [],
         };
         this.save();
       }
@@ -476,6 +492,8 @@ class StorageManager {
         audits: [],
         pdes: [],
         notifications: [],
+        salesEntries: [],
+        salesPopupAcks: [],
       };
     }
   }
@@ -940,6 +958,37 @@ class StorageManager {
           }
           this.store.imports = Array.from(importMap.values());
           this.normalizeImportPrecedence();
+          changed = true;
+        }
+
+        // 9. Vendas de Dezembro e confirmações de Pop-up diário
+        if (remote.salesEntries && remote.salesEntries.length > 0) {
+          const salesMap = new Map(this.store.salesEntries.map(s => [s.date, s]));
+          for (const rs of remote.salesEntries) {
+            if (!rs || !rs.date) continue;
+            const docId = rs.id || `sales-day-${rs.date}`;
+            if (this.mutatedKeys.has(`statistics:${docId}`)) continue;
+            const local = salesMap.get(rs.date);
+            if (!local || (rs.updatedAt && (!local.updatedAt || rs.updatedAt >= local.updatedAt))) {
+              salesMap.set(rs.date, { ...rs, id: docId, docType: 'SALES_ENTRY' });
+            }
+          }
+          this.store.salesEntries = Array.from(salesMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+          changed = true;
+        }
+
+        if (remote.salesPopupAcks && remote.salesPopupAcks.length > 0) {
+          const ackMap = new Map(this.store.salesPopupAcks.map(a => [a.mecanographicNumber, a]));
+          for (const ra of remote.salesPopupAcks) {
+            if (!ra || !ra.mecanographicNumber) continue;
+            const docId = ra.id || `sales-ack-${ra.mecanographicNumber}`;
+            if (this.mutatedKeys.has(`statistics:${docId}`)) continue;
+            const local = ackMap.get(ra.mecanographicNumber);
+            if (!local || (ra.seenAt && (!local.seenAt || ra.seenAt >= local.seenAt))) {
+              ackMap.set(ra.mecanographicNumber, { ...ra, id: docId, docType: 'SALES_POPUP_ACK' });
+            }
+          }
+          this.store.salesPopupAcks = Array.from(ackMap.values());
           changed = true;
         }
 
@@ -3915,6 +3964,199 @@ class StorageManager {
       annualScore,
       workingCollaboratorsDaily,
     };
+  }
+
+  // ==================== VENDAS DE DEZEMBRO 2026 & POP-UP DIÁRIO ====================
+
+  public getSalesDashboard(): SalesDashboardSummary {
+    const todayLisbonStr = getLisbonDateTimeParts().dateStr;
+    return buildSalesDashboardSummary(this.store.salesEntries || [], todayLisbonStr);
+  }
+
+  private parseSalesAmount(rawAmount: unknown): number | null {
+    if (typeof rawAmount === 'number') {
+      return Number.isFinite(rawAmount) ? Math.round((rawAmount + Number.EPSILON) * 100) / 100 : null;
+    }
+    if (typeof rawAmount === 'string') {
+      let cleaned = rawAmount
+        .replace(/EUR/gi, '')
+        .replace(/€/g, '')
+        .replace(/[\s\u00A0]/g, '')
+        .trim();
+      if (!cleaned) return null;
+      const lastComma = cleaned.lastIndexOf(',');
+      const lastDot = cleaned.lastIndexOf('.');
+      if (lastComma !== -1 && lastDot !== -1) {
+        if (lastComma > lastDot) {
+          cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+        } else {
+          cleaned = cleaned.replace(/,/g, '');
+        }
+      } else if (lastComma !== -1) {
+        cleaned = cleaned.replace(',', '.');
+      }
+      const parsed = Number(cleaned);
+      if (!Number.isFinite(parsed)) return null;
+      return Math.round((parsed + Number.EPSILON) * 100) / 100;
+    }
+    return null;
+  }
+
+  public async upsertDailySalesEntry(
+    date: string,
+    rawAmount: unknown,
+    author: Collaborator
+  ): Promise<{ success: boolean; error?: string; entry?: DailySalesEntry; dashboard?: SalesDashboardSummary }> {
+    const normalizedDate = String(date || '').trim();
+    if (!/^2026-12-(0[1-9]|[12]\d|3[01])$/.test(normalizedDate)) {
+      return {
+        success: false,
+        error: 'Selecione um dia válido de Dezembro de 2026 (01/12/2026 a 31/12/2026).',
+      };
+    }
+
+    const amount = this.parseSalesAmount(rawAmount);
+    if (amount === null || Math.abs(amount) > 100_000_000) {
+      return {
+        success: false,
+        error: 'Introduza um valor de vendas válido em euros (EUR).',
+      };
+    }
+
+    const now = new Date().toISOString();
+    const docId = `sales-day-${normalizedDate}`;
+    const existingIdx = this.store.salesEntries.findIndex(e => e.date === normalizedDate);
+    const entry: DailySalesEntry = {
+      id: docId,
+      docType: 'SALES_ENTRY',
+      date: normalizedDate,
+      amount,
+      updatedAt: now,
+      updatedByNumber: author.mecanographicNumber,
+      updatedByName: author.name,
+    };
+
+    if (existingIdx >= 0) {
+      this.store.salesEntries[existingIdx] = entry;
+    } else {
+      this.store.salesEntries.push(entry);
+      this.store.salesEntries.sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    const [y, m, d] = normalizedDate.split('-');
+    this.logAudit(
+      author.mecanographicNumber,
+      author.name,
+      'REGISTAR_VENDAS',
+      'Vendas',
+      `Vendas de ${d}/${m}/${y} registadas: ${amount.toLocaleString('pt-PT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`
+    );
+
+    this.save();
+    await this.waitBrieflyForFirestore(this.persistToFirestore('statistics', entry.id, entry));
+
+    return {
+      success: true,
+      entry,
+      dashboard: this.getSalesDashboard(),
+    };
+  }
+
+  public async deleteDailySalesEntry(
+    date: string,
+    author: Collaborator
+  ): Promise<{ success: boolean; error?: string; dashboard?: SalesDashboardSummary }> {
+    const normalizedDate = String(date || '').trim();
+    const existingIdx = this.store.salesEntries.findIndex(e => e.date === normalizedDate);
+    if (existingIdx < 0) {
+      return { success: false, error: 'Não existe registo de vendas para esse dia.' };
+    }
+
+    const removed = this.store.salesEntries[existingIdx];
+    this.store.salesEntries.splice(existingIdx, 1);
+
+    const [y, m, d] = normalizedDate.split('-');
+    this.logAudit(
+      author.mecanographicNumber,
+      author.name,
+      'APAGAR_VENDAS',
+      'Vendas',
+      `Registo de vendas de ${d}/${m}/${y} (${removed.amount.toLocaleString('pt-PT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €) removido`
+    );
+
+    this.save();
+    await this.waitBrieflyForFirestore(this.removeFromFirestore('statistics', removed.id || `sales-day-${normalizedDate}`));
+
+    return {
+      success: true,
+      dashboard: this.getSalesDashboard(),
+    };
+  }
+
+  public getSalesPopupForUser(user: Collaborator, preview = false): SalesPopupResponse {
+    const dashboard = this.getSalesDashboard();
+    const popup = buildCollaboratorSalesPopupData(dashboard);
+
+    if (!popup) {
+      return { shouldShow: false, popup: null };
+    }
+
+    if (user.role === 'ADMIN' && preview) {
+      return { shouldShow: false, popup };
+    }
+
+    if (user.role !== 'COLABORADOR') {
+      return { shouldShow: false, popup: null };
+    }
+
+    const ack = (this.store.salesPopupAcks || []).find(
+      a => a.mecanographicNumber === user.mecanographicNumber
+    );
+    const alreadySeen =
+      Boolean(ack) &&
+      ack!.lastSeenSaleDate === popup.saleDate &&
+      ack!.lastSeenSaleUpdatedAt === popup.saleUpdatedAt;
+
+    return {
+      shouldShow: !alreadySeen,
+      popup: alreadySeen ? null : popup,
+    };
+  }
+
+  public async acknowledgeSalesPopup(
+    user: Collaborator,
+    saleDate: string,
+    saleUpdatedAt: string
+  ): Promise<{ success: boolean }> {
+    const normalizedDate = String(saleDate || '').trim();
+    const normalizedUpdatedAt = String(saleUpdatedAt || '').trim();
+    if (!normalizedDate) {
+      return { success: false };
+    }
+
+    const now = new Date().toISOString();
+    const docId = `sales-ack-${user.mecanographicNumber}`;
+    const ack: SalesPopupAck = {
+      id: docId,
+      docType: 'SALES_POPUP_ACK',
+      mecanographicNumber: user.mecanographicNumber,
+      lastSeenSaleDate: normalizedDate,
+      lastSeenSaleUpdatedAt: normalizedUpdatedAt,
+      seenAt: now,
+    };
+
+    const existingIdx = this.store.salesPopupAcks.findIndex(
+      a => a.mecanographicNumber === user.mecanographicNumber
+    );
+    if (existingIdx >= 0) {
+      this.store.salesPopupAcks[existingIdx] = ack;
+    } else {
+      this.store.salesPopupAcks.push(ack);
+    }
+
+    this.save();
+    await this.waitBrieflyForFirestore(this.persistToFirestore('statistics', ack.id, ack));
+    return { success: true };
   }
 }
 
