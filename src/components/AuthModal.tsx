@@ -137,7 +137,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, theme, onToggle
                     inputMode="numeric"
                     required
                     autoFocus
-                    placeholder="Ex: 56359"
                     value={mecanographicNumber}
                     onChange={e => setMecanographicNumber(e.target.value)}
                     className="w-full pl-10 pr-4 py-3 bg-surface-container border border-line rounded-xl text-base text-on-surface placeholder:text-on-surface-subtle focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary font-mono tabular-nums transition-colors font-semibold"
