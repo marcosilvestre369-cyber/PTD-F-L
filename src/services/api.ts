@@ -642,10 +642,13 @@ export const api = {
     );
   },
 
-  async getSalesPopup(preview = false, signal?: AbortSignal): Promise<SalesPopupResponse> {
-    const qs = preview ? '?preview=true' : '';
-    return this.request<SalesPopupResponse>(`/api/sales/popup${qs}`, {
-      dedupeKey: preview ? 'sales-popup-preview' : 'sales-popup',
+  async getSalesPopup(preview = false, signal?: AbortSignal, latest = false): Promise<SalesPopupResponse> {
+    const params = new URLSearchParams();
+    if (preview) params.set('preview', 'true');
+    if (latest) params.set('latest', 'true');
+    const qs = params.toString();
+    return this.request<SalesPopupResponse>(`/api/sales/popup${qs ? `?${qs}` : ''}`, {
+      dedupeKey: preview ? 'sales-popup-preview' : latest ? 'sales-popup-latest' : 'sales-popup',
       signal,
     });
   },

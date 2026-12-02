@@ -4093,7 +4093,11 @@ class StorageManager {
     };
   }
 
-  public getSalesPopupForUser(user: Collaborator, preview = false): SalesPopupResponse {
+  public getSalesPopupForUser(
+    user: Collaborator,
+    preview = false,
+    includeLatest = false
+  ): SalesPopupResponse {
     const dashboard = this.getSalesDashboard();
     const popup = buildCollaboratorSalesPopupData(dashboard);
 
@@ -4101,7 +4105,7 @@ class StorageManager {
       return { shouldShow: false, popup: null };
     }
 
-    if (user.role === 'ADMIN' && preview) {
+    if ((user.role === 'ADMIN' || user.role === 'ADMIN_2') && (preview || includeLatest)) {
       return { shouldShow: false, popup };
     }
 
@@ -4119,7 +4123,7 @@ class StorageManager {
 
     return {
       shouldShow: !alreadySeen,
-      popup: alreadySeen ? null : popup,
+      popup: includeLatest || !alreadySeen ? popup : null,
     };
   }
 

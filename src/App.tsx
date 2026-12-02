@@ -203,8 +203,8 @@ export default function App() {
       if (tab !== 'stocks' && tab !== 'pde') {
         return;
       }
-    } else if ((tab === 'admin' || tab === 'vendas') && currentUser?.role !== 'ADMIN') {
-      // Apenas Administrador principal pode aceder às abas de administração e vendas
+    } else if (tab === 'admin' && currentUser?.role !== 'ADMIN') {
+      // Apenas Administrador principal pode aceder à aba de administração
       return;
     } else if (tab === 'relatorio' && currentUser?.role !== 'ADMIN' && currentUser?.role !== 'ADMIN_2') {
       // Apenas Administrador e Administrador 2 podem aceder à aba de relatórios
@@ -219,7 +219,7 @@ export default function App() {
       if (activeTab !== 'stocks' && activeTab !== 'pde') {
         setActiveTab('stocks');
       }
-    } else if ((activeTab === 'admin' || activeTab === 'vendas') && currentUser?.role !== 'ADMIN') {
+    } else if (activeTab === 'admin' && currentUser?.role !== 'ADMIN') {
       setActiveTab('tarefas');
     } else if (activeTab === 'relatorio' && currentUser?.role !== 'ADMIN' && currentUser?.role !== 'ADMIN_2') {
       setActiveTab('tarefas');
@@ -274,7 +274,7 @@ export default function App() {
           <DailyReportView currentUser={currentUser} selectedDate={selectedDate} />
         )}
 
-        {activeTab === 'vendas' && currentUser.role === 'ADMIN' && (
+        {activeTab === 'vendas' && currentUser.role !== 'GESTOR_STOCKS_PDE' && (
           <SalesView currentUser={currentUser} />
         )}
 

@@ -14,9 +14,10 @@ import {
 
 interface SalesPopupModalProps {
   data: CollaboratorSalesPopupData;
-  onClose: () => void | Promise<void>;
+  onClose?: () => void | Promise<void>;
   isClosing?: boolean;
   isPreview?: boolean;
+  mode?: 'modal' | 'inline';
 }
 
 const formatEur = (value: number): string =>
@@ -115,14 +116,18 @@ export const SalesPopupModal: React.FC<SalesPopupModalProps> = ({
   onClose,
   isClosing = false,
   isPreview = false,
+  mode = 'modal',
 }) => {
+  const isInline = mode === 'inline';
+
   useEffect(() => {
+    if (isInline) return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = previousOverflow;
     };
-  }, []);
+  }, [isInline]);
 
   const isPositiveDay =
     data.dayGrowthPct !== null ? data.dayGrowthPct >= 0 : data.dayGrowthAmount >= 0;
@@ -135,14 +140,12 @@ export const SalesPopupModal: React.FC<SalesPopupModalProps> = ({
     Math.min(100 - annualBasePct, (data.december2026Total / data.annualTarget) * 100)
   );
 
-  return (
+  const cardContent = (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="sales-popup-title"
+      className={`w-full max-w-2xl bg-surface-card border border-line rounded-2xl overflow-hidden ${
+        isInline ? 'shadow-md mx-auto' : 'shadow-2xl my-auto'
+      }`}
     >
-      <div className="w-full max-w-2xl bg-surface-card border border-line rounded-2xl shadow-2xl overflow-hidden my-auto">
         {/* Cabeçalho */}
         <div className="bg-primary text-on-primary px-5 py-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -170,20 +173,22 @@ export const SalesPopupModal: React.FC<SalesPopupModalProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void onClose()}
-            disabled={isClosing}
-            aria-label="Fechar resumo de vendas"
-            title="Fechar resumo de vendas"
-            className="p-2 rounded-lg bg-white/15 hover:bg-white/25 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          {!isInline && onClose && (
+            <button
+              type="button"
+              onClick={() => void onClose()}
+              disabled={isClosing}
+              aria-label="Fechar resumo de vendas"
+              title="Fechar resumo de vendas"
+              className="p-2 rounded-lg bg-white/15 hover:bg-white/25 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
         </div>
 
         {/* Corpo */}
-        <div className="p-4 sm:p-6 space-y-5 max-h-[calc(100vh-11rem)] overflow-y-auto">
+        <div className={`p-4 sm:p-6 space-y-5 ${isInline ? '' : 'max-h-[calc(100vh-11rem)] overflow-y-auto'}`}>
           {/* Bloco Principal — Vendas do Dia Anterior e Crescimento */}
           <div className="bg-surface-container border border-line rounded-xl p-4 sm:p-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -323,12 +328,11 @@ export const SalesPopupModal: React.FC<SalesPopupModalProps> = ({
               </div>
 
               <div className="space-y-2">
-                {/* Barra segmentada: Acumulado até fim de Nov + contributo de Dezembro */}
+                {/* Barra segmentada de progresso anual */}
                 <div className="w-full h-2.5 bg-surface-container rounded-full overflow-hidden border border-line-subtle flex">
                   <div
                     className="h-full bg-secondary transition-all duration-700"
                     style={{ width: `${annualBasePct}%` }}
-                    title={`Base até Novembro: ${formatEurCompact(data.annualBaseNov)}`}
                   />
                   <div
                     className={`h-full transition-all duration-700 ${
@@ -354,9 +358,9 @@ export const SalesPopupModal: React.FC<SalesPopupModalProps> = ({
                 )}
 
                 <div className="pt-1 border-t border-line-subtle flex items-center justify-between text-[11px] text-on-surface-muted">
-                  <span>Até 30/11: {formatEurCompact(data.annualBaseNov)}</span>
+                  <span>Contributo de dezembro</span>
                   <span className="font-mono tabular-nums font-semibold text-primary">
-                    +{formatEurCompact(data.december2026Total)} dez.
+                    +{formatEurCompact(data.december2026Total)}
                   </span>
                 </div>
               </div>
@@ -364,30 +368,46 @@ export const SalesPopupModal: React.FC<SalesPopupModalProps> = ({
           </div>
         </div>
 
-        {/* Rodapé com fecho obrigatório */}
-        <div className="px-4 sm:px-6 py-4 bg-surface-container border-t border-line flex flex-col sm:flex-row items-center justify-between gap-3">
-          <p className="text-xs text-on-surface-muted text-center sm:text-left">
-            {isPreview
-              ? 'Este pop-up é apresentado aos colaboradores no primeiro acesso após o registo diário.'
-              : 'Feche esta mensagem para continuar a utilizar a aplicação.'}
-          </p>
-          <button
-            type="button"
-            onClick={() => void onClose()}
-            disabled={isClosing}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-on-primary text-sm font-bold hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-60 shrink-0"
-          >
-            <span>
-              {isClosing
-                ? 'A continuar...'
-                : isPreview
-                ? 'Fechar Pré-visualização'
-                : 'Fechar e Continuar para a App'}
-            </span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
+        {/* Rodapé com fecho obrigatório (apenas em modo modal) */}
+        {!isInline && onClose && (
+          <div className="px-4 sm:px-6 py-4 bg-surface-container border-t border-line flex flex-col sm:flex-row items-center justify-between gap-3">
+            <p className="text-xs text-on-surface-muted text-center sm:text-left">
+              {isPreview
+                ? 'Este pop-up é apresentado aos colaboradores no primeiro acesso após o registo diário.'
+                : 'Feche esta mensagem para continuar a utilizar a aplicação.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => void onClose()}
+              disabled={isClosing}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-on-primary text-sm font-bold hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-60 shrink-0"
+            >
+              <span>
+                {isClosing
+                  ? 'A continuar...'
+                  : isPreview
+                  ? 'Fechar Pré-visualização'
+                  : 'Fechar e Continuar para a App'}
+              </span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+    </div>
+  );
+
+  if (isInline) {
+    return cardContent;
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sales-popup-title"
+    >
+      {cardContent}
     </div>
   );
 };

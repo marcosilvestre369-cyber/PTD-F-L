@@ -223,7 +223,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'stocks', label: 'Stocks', icon: ShoppingBasket, visible: true },
     { id: 'pde', label: 'PDE', icon: Apple, visible: true },
     { id: 'relatorio', label: 'Relatórios', icon: BarChart3, visible: isAnyAdmin },
-    { id: 'vendas', label: 'Vendas', icon: TrendingUp, visible: isAdmin },
+    { id: 'vendas', label: 'Vendas', icon: TrendingUp, visible: !isGestorStocksPde },
     { id: 'admin', label: 'Administração', icon: ShieldCheck, visible: isAdmin },
   ];
 

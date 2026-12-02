@@ -980,8 +980,8 @@ app.get('/api/templates/schedule', authenticateToken, requireRole(['ADMIN']), li
   return res.send(fileBuffer);
 }, { timeoutMs: 30_000, label: 'templates:schedule' }));
 
-// 13. Vendas de Dezembro 2026 (Admin) & Pop-up Diário de Vendas (Colaboradores)
-app.get('/api/sales/dashboard', authenticateToken, requireRole(['ADMIN']), limited((_req, res) => {
+// 13. Vendas de Dezembro 2026 (Admin/Admin 2) & Pop-up Diário de Vendas (Colaboradores)
+app.get('/api/sales/dashboard', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited((_req, res) => {
   return res.json(storage.getSalesDashboard());
 }, { label: 'sales:dashboard' }));
 
@@ -1010,8 +1010,11 @@ app.delete('/api/sales/daily/:date', authenticateToken, requireRole(['ADMIN']), 
 }, { label: 'sales:delete' }));
 
 app.get('/api/sales/popup', authenticateToken, limited((req, res) => {
-  const preview = req.query.preview === 'true' && req.user!.role === 'ADMIN';
-  return res.json(storage.getSalesPopupForUser(req.user!, preview));
+  const preview =
+    req.query.preview === 'true' &&
+    (req.user!.role === 'ADMIN' || req.user!.role === 'ADMIN_2');
+  const includeLatest = req.query.latest === 'true';
+  return res.json(storage.getSalesPopupForUser(req.user!, preview, includeLatest));
 }, { label: 'sales:popup' }));
 
 app.post('/api/sales/popup/ack', authenticateToken, limited(async (req, res) => {

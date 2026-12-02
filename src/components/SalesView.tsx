@@ -82,7 +82,12 @@ function parseInputEur(raw: string): number | null {
 }
 
 export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
+  const isAdmin = currentUser.role === 'ADMIN';
+  const isAdmin2 = currentUser.role === 'ADMIN_2';
+  const isCollaborator = currentUser.role === 'COLABORADOR';
+
   const [dashboard, setDashboard] = useState<SalesDashboardSummary | null>(null);
+  const [collaboratorPopup, setCollaboratorPopup] = useState<CollaboratorSalesPopupData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -92,6 +97,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
   const [isSaving, setIsSaving] = useState(false);
 
   const [confirmDeleteDate, setConfirmDeleteDate] = useState<string | null>(null);
+  const [confirmFormDelete, setConfirmFormDelete] = useState(false);
   const [deletingDate, setDeletingDate] = useState<string | null>(null);
 
   const [previewPopup, setPreviewPopup] = useState<CollaboratorSalesPopupData | null>(null);
@@ -99,6 +105,21 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
 
   const [hoveredDay, setHoveredDay] = useState<SalesDayRow | null>(null);
   const formCardRef = useRef<HTMLDivElement | null>(null);
+
+  const loadCollaboratorPopup = async (signal?: AbortSignal) => {
+    setIsLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.getSalesPopup(false, signal, true);
+      setCollaboratorPopup(res.popup || null);
+    } catch (err: any) {
+      if (!api.isAbortError(err)) {
+        setErrorMsg(err?.message || 'Não foi possível carregar o resumo de vendas.');
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   const loadDashboard = async (syncDefaultForm = false, signal?: AbortSignal) => {
     setIsLoading(true);
@@ -127,12 +148,17 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
 
   useEffect(() => {
     const controller = new AbortController();
-    loadDashboard(true, controller.signal);
+    if (isCollaborator) {
+      void loadCollaboratorPopup(controller.signal);
+    } else {
+      void loadDashboard(true, controller.signal);
+    }
     return () => controller.abort();
-  }, [currentUser.id]);
+  }, [currentUser.id, isCollaborator]);
 
   const handleDaySelectChange = (nextDate: string) => {
     setSelectedDayDate(nextDate);
+    setConfirmFormDelete(false);
     setErrorMsg(null);
     setSuccessMsg(null);
     const existingRow = dashboard?.days.find(d => d.date2026 === nextDate);
@@ -144,7 +170,12 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
   };
 
   const handleEditRow = (row: SalesDayRow) => {
+    if (!isAdmin) {
+      setHoveredDay(row);
+      return;
+    }
     setSelectedDayDate(row.date2026);
+    setConfirmFormDelete(false);
     setAmountInput(row.sales2026 !== null ? row.sales2026.toFixed(2).replace('.', ',') : '');
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -153,6 +184,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
 
   const handleSaveDailySales = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) return;
     setErrorMsg(null);
     setSuccessMsg(null);
 
@@ -166,6 +198,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
     try {
       const res = await api.saveDailySales(selectedDayDate, parsed);
       setDashboard(res.dashboard);
+      setConfirmFormDelete(false);
       setAmountInput(parsed.toFixed(2).replace('.', ','));
       setSuccessMsg(
         `Vendas de ${formatDatePt(selectedDayDate)} gravadas (${formatEur(parsed)}). Os colaboradores verão o resumo diário no próximo acesso.`
@@ -178,6 +211,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
   };
 
   const handleDeleteEntry = async (date: string) => {
+    if (!isAdmin) return;
     setDeletingDate(date);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -185,10 +219,11 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
       const res = await api.deleteDailySales(date);
       setDashboard(res.dashboard);
       setConfirmDeleteDate(null);
+      setConfirmFormDelete(false);
       if (selectedDayDate === date) {
         setAmountInput('');
       }
-      setSuccessMsg(`Registo de vendas do dia ${formatDatePt(date)} removido.`);
+      setSuccessMsg(`Vendas do dia ${formatDatePt(date)} apagadas com sucesso.`);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erro ao remover registo de vendas.');
     } finally {
@@ -212,6 +247,59 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
       setIsLoadingPreview(false);
     }
   };
+
+  // Perfil Colaborador: apenas mostra o pop-up do último dia de vendas introduzido
+  if (isCollaborator) {
+    if (isLoading && !collaboratorPopup) {
+      return (
+        <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12 flex items-center justify-center text-sm text-on-surface-muted gap-2.5">
+          <div className="w-4 h-4 rounded-full border-2 border-line border-t-primary animate-spin" />
+          <span>A carregar resumo de vendas...</span>
+        </div>
+      );
+    }
+
+    if (errorMsg) {
+      return (
+        <div className="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <div className="bg-danger-tint border border-danger-border text-danger-ink rounded-xl p-4 text-sm flex items-center justify-between gap-3">
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              onClick={() => void loadCollaboratorPopup()}
+              className="px-3 py-1.5 rounded-lg bg-surface-card border border-line text-on-surface text-xs font-semibold cursor-pointer"
+            >
+              Tentar novamente
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (!collaboratorPopup) {
+      return (
+        <div className="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+          <div className="bg-surface-card border border-line rounded-2xl p-8 text-center space-y-3">
+            <div className="w-12 h-12 rounded-xl bg-surface-container border border-line text-primary flex items-center justify-center mx-auto">
+              <TrendingUp className="w-6 h-6" />
+            </div>
+            <h2 className="text-base sm:text-lg font-bold text-on-surface">
+              Ainda sem vendas registadas
+            </h2>
+            <p className="text-xs sm:text-sm text-on-surface-muted max-w-md mx-auto">
+              Assim que a administração introduzir as vendas do dia anterior, o resumo diário ficará disponível aqui.
+            </p>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="max-w-3xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-8">
+        <SalesPopupModal data={collaboratorPopup} mode="inline" />
+      </div>
+    );
+  }
 
   if (isLoading && !dashboard) {
     return (
@@ -273,11 +361,20 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
               <TrendingUp className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-xl sm:text-2xl font-extrabold text-on-surface tracking-tight">
-                Vendas · Dezembro 2026
-              </h1>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-xl sm:text-2xl font-extrabold text-on-surface tracking-tight">
+                  Vendas · Dezembro 2026
+                </h1>
+                {isAdmin2 && (
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-surface-container border border-line text-on-surface-muted">
+                    Apenas consulta
+                  </span>
+                )}
+              </div>
               <p className="text-xs sm:text-sm text-on-surface-muted">
-                Histórico de dezembro de 2025, registo diário e acompanhamento dos objetivos de 1M € (mês) e 10M € (ano).
+                {isAdmin
+                  ? 'Histórico de dezembro de 2025, registo diário e acompanhamento dos objetivos de 1M € (mês) e 10M € (ano).'
+                  : 'Consulta do histórico de dezembro de 2025, vendas registadas em 2026 e acompanhamento dos objetivos.'}
               </p>
             </div>
           </div>
@@ -386,7 +483,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
                 {formatEur(dashboard.annual2026Total)}
               </div>
               <div className="text-xs text-on-surface-muted mt-0.5 font-mono tabular-nums">
-                Base 30/11: {formatEurNoDecimals(dashboard.annualBaseNov)} · Meta: 10 000 000 €
+                Meta: 10 000 000 €
               </div>
             </div>
             <span className="text-sm font-extrabold font-mono tabular-nums px-2.5 py-1 rounded-lg bg-surface-container border border-line text-primary">
@@ -402,7 +499,6 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
               <div
                 className="h-full bg-secondary"
                 style={{ width: `${annualBasePct}%` }}
-                title={`Acumulado até 30/11/2026: ${formatEur(dashboard.annualBaseNov)}`}
               />
               <div
                 className={`h-full transition-all duration-500 ${
@@ -503,134 +599,178 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
         </div>
       </div>
 
-      {/* Formulário de Introdução de Vendas do Dia Anterior */}
-      <div
-        ref={formCardRef}
-        className="bg-surface-card border border-line rounded-xl p-4 sm:p-5 space-y-4"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold text-on-surface">
-              Registar Vendas do Dia Anterior
-            </h2>
-            <p className="text-xs text-on-surface-muted mt-0.5">
-              Introduza o valor faturado para calcular o crescimento face ao mesmo dia de 2025 e apresentar o resumo diário aos colaboradores.
-            </p>
+      {/* Formulário de Introdução e Remoção de Vendas Diárias (apenas Administrador principal) */}
+      {isAdmin && (
+        <div
+          ref={formCardRef}
+          className="bg-surface-card border border-line rounded-xl p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-on-surface">
+                Registar ou Apagar Vendas do Dia
+              </h2>
+              <p className="text-xs text-on-surface-muted mt-0.5">
+                Introduza o valor faturado para calcular o crescimento face ao mesmo dia de 2025 e apresentar o resumo diário aos colaboradores.
+              </p>
+            </div>
+            <span className="text-xs font-mono tabular-nums text-on-surface-subtle">
+              {dashboard.enteredDaysCount}/31 dias registados
+            </span>
           </div>
-          <span className="text-xs font-mono tabular-nums text-on-surface-subtle">
-            {dashboard.enteredDaysCount}/31 dias registados
-          </span>
-        </div>
 
-        {errorMsg && (
-          <div className="bg-danger-tint border border-danger-border text-danger-ink rounded-lg px-3.5 py-2.5 text-xs font-medium flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
+          {errorMsg && (
+            <div className="bg-danger-tint border border-danger-border text-danger-ink rounded-lg px-3.5 py-2.5 text-xs font-medium flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
 
-        {successMsg && (
-          <div className="bg-success-tint border border-success-border text-success-ink rounded-lg px-3.5 py-2.5 text-xs font-medium flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{successMsg}</span>
-          </div>
-        )}
+          {successMsg && (
+            <div className="bg-success-tint border border-success-border text-success-ink rounded-lg px-3.5 py-2.5 text-xs font-medium flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{successMsg}</span>
+            </div>
+          )}
 
-        <form onSubmit={handleSaveDailySales} className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-end">
-          <div className="lg:col-span-3 space-y-1.5">
-            <label
-              htmlFor="sales-day-select"
-              className="block text-xs font-semibold text-on-surface"
-            >
-              Dia de Dezembro 2026
-            </label>
-            <select
-              id="sales-day-select"
-              value={selectedDayDate}
-              onChange={e => handleDaySelectChange(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-lg bg-surface-container border border-line text-sm font-mono tabular-nums font-semibold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
-            >
-              {dashboard.days.map(row => {
-                const isSuggested = row.date2026 === dashboard.suggestedYesterdayDate;
-                const statusTag = row.sales2026 !== null ? ' ✓' : '';
-                const yesterdayTag = isSuggested ? ' (Ontem)' : '';
-                return (
-                  <option
-                    key={row.date2026}
-                    value={row.date2026}
-                    className="bg-surface-card text-on-surface"
+          <form onSubmit={handleSaveDailySales} className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-end">
+            <div className="lg:col-span-3 space-y-1.5">
+              <label
+                htmlFor="sales-day-select"
+                className="block text-xs font-semibold text-on-surface"
+              >
+                Dia de Dezembro 2026
+              </label>
+              <select
+                id="sales-day-select"
+                value={selectedDayDate}
+                onChange={e => handleDaySelectChange(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-lg bg-surface-container border border-line text-sm font-mono tabular-nums font-semibold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+              >
+                {dashboard.days.map(row => {
+                  const isSuggested = row.date2026 === dashboard.suggestedYesterdayDate;
+                  const statusTag = row.sales2026 !== null ? ' ✓' : '';
+                  const yesterdayTag = isSuggested ? ' (Ontem)' : '';
+                  return (
+                    <option
+                      key={row.date2026}
+                      value={row.date2026}
+                      className="bg-surface-card text-on-surface"
+                    >
+                      {formatDatePt(row.date2026)}
+                      {yesterdayTag}
+                      {statusTag}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div className="lg:col-span-3 space-y-1.5">
+              <label
+                htmlFor="sales-amount-input"
+                className="block text-xs font-semibold text-on-surface"
+              >
+                Valor de Vendas (EUR)
+              </label>
+              <div className="relative">
+                <input
+                  id="sales-amount-input"
+                  type="text"
+                  inputMode="decimal"
+                  value={amountInput}
+                  onChange={e => setAmountInput(e.target.value)}
+                  placeholder="Ex: 26450,00"
+                  className="w-full pl-3 pr-9 py-2.5 rounded-lg bg-surface-container border border-line text-sm font-mono tabular-nums font-semibold text-on-surface placeholder:text-on-surface-subtle focus:outline-none focus:ring-2 focus:ring-primary/40"
+                />
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-on-surface-subtle pointer-events-none">
+                  €
+                </span>
+              </div>
+            </div>
+
+            {/* Pré-cálculo instantâneo face ao mesmo dia de 2025 */}
+            <div className="lg:col-span-4 bg-surface-container border border-line rounded-lg px-3.5 py-2 flex items-center justify-between gap-3 min-h-[44px]">
+              <div className="min-w-0">
+                <div className="text-[11px] text-on-surface-subtle">
+                  Mesmo dia em 2025 ({selectedRow ? formatDatePt(selectedRow.date2025) : ''})
+                </div>
+                <div className="text-xs font-mono tabular-nums font-bold text-on-surface">
+                  {selectedRow ? formatEur(selectedRow.sales2025) : '—'}
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <div className="text-[11px] text-on-surface-subtle">Crescimento estimado</div>
+                {parsedDraft !== null && draftDiff !== null ? (
+                  <div
+                    className={`text-xs font-mono tabular-nums font-extrabold ${
+                      (draftGrowthPct ?? draftDiff) >= 0 ? 'text-success-ink' : 'text-danger-ink'
+                    }`}
                   >
-                    {formatDatePt(row.date2026)}
-                    {yesterdayTag}
-                    {statusTag}
-                  </option>
-                );
-              })}
-            </select>
-          </div>
+                    {formatSignedPct(draftGrowthPct)}{' '}
+                    <span className="font-semibold opacity-85">({formatSignedEur(draftDiff)})</span>
+                  </div>
+                ) : (
+                  <div className="text-xs text-on-surface-subtle font-mono">—</div>
+                )}
+              </div>
+            </div>
 
-          <div className="lg:col-span-3 space-y-1.5">
-            <label
-              htmlFor="sales-amount-input"
-              className="block text-xs font-semibold text-on-surface"
-            >
-              Valor de Vendas (EUR)
-            </label>
-            <div className="relative">
-              <input
-                id="sales-amount-input"
-                type="text"
-                inputMode="decimal"
-                value={amountInput}
-                onChange={e => setAmountInput(e.target.value)}
-                placeholder="Ex: 26450,00"
-                className="w-full pl-3 pr-9 py-2.5 rounded-lg bg-surface-container border border-line text-sm font-mono tabular-nums font-semibold text-on-surface placeholder:text-on-surface-subtle focus:outline-none focus:ring-2 focus:ring-primary/40"
-              />
-              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-on-surface-subtle pointer-events-none">
-                €
+            <div className="lg:col-span-2">
+              <button
+                type="submit"
+                disabled={isSaving || parsedDraft === null}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-primary text-on-primary text-sm font-bold hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Save className="w-4 h-4 shrink-0" />
+                <span>{isSaving ? 'A gravar...' : 'Gravar'}</span>
+              </button>
+            </div>
+          </form>
+
+          {/* Opção explícita para apagar vendas já introduzidas no dia selecionado */}
+          {selectedRow && selectedRow.sales2026 !== null && (
+            <div className="pt-3 border-t border-line-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <span className="text-on-surface-muted">
+                Vendas registadas para{' '}
+                <strong className="font-mono text-on-surface">{formatDatePt(selectedRow.date2026)}</strong>:{' '}
+                <strong className="font-mono text-primary">{formatEur(selectedRow.sales2026)}</strong>
               </span>
-            </div>
-          </div>
 
-          {/* Pré-cálculo instantâneo face ao mesmo dia de 2025 */}
-          <div className="lg:col-span-4 bg-surface-container border border-line rounded-lg px-3.5 py-2 flex items-center justify-between gap-3 min-h-[44px]">
-            <div className="min-w-0">
-              <div className="text-[11px] text-on-surface-subtle">
-                Mesmo dia em 2025 ({selectedRow ? formatDatePt(selectedRow.date2025) : ''})
-              </div>
-              <div className="text-xs font-mono tabular-nums font-bold text-on-surface">
-                {selectedRow ? formatEur(selectedRow.sales2025) : '—'}
-              </div>
-            </div>
-            <div className="text-right shrink-0">
-              <div className="text-[11px] text-on-surface-subtle">Crescimento estimado</div>
-              {parsedDraft !== null && draftDiff !== null ? (
-                <div
-                  className={`text-xs font-mono tabular-nums font-extrabold ${
-                    (draftGrowthPct ?? draftDiff) >= 0 ? 'text-success-ink' : 'text-danger-ink'
-                  }`}
-                >
-                  {formatSignedPct(draftGrowthPct)}{' '}
-                  <span className="font-semibold opacity-85">({formatSignedEur(draftDiff)})</span>
+              {confirmFormDelete ? (
+                <div className="flex items-center gap-2">
+                  <span className="text-danger-ink font-semibold">Apagar este dia?</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteEntry(selectedRow.date2026)}
+                    disabled={deletingDate === selectedRow.date2026}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-danger text-on-danger font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{deletingDate === selectedRow.date2026 ? 'A apagar...' : 'Confirmar apagar'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmFormDelete(false)}
+                    className="px-2.5 py-1.5 rounded-lg border border-line bg-surface-container text-on-surface font-semibold cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
                 </div>
               ) : (
-                <div className="text-xs text-on-surface-subtle font-mono">—</div>
+                <button
+                  type="button"
+                  onClick={() => setConfirmFormDelete(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-danger-tint border border-danger-border text-danger-ink font-semibold hover:opacity-90 transition-opacity cursor-pointer self-start sm:self-auto"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Apagar vendas de {formatDatePt(selectedRow.date2026)}</span>
+                </button>
               )}
             </div>
-          </div>
-
-          <div className="lg:col-span-2">
-            <button
-              type="submit"
-              disabled={isSaving || parsedDraft === null}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-primary text-on-primary text-sm font-bold hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Save className="w-4 h-4 shrink-0" />
-              <span>{isSaving ? 'A gravar...' : 'Gravar'}</span>
-            </button>
-          </div>
-        </form>
-      </div>
+          )}
+        </div>
+      )}
 
       {/* Gráfico Comparativo Visual (31 dias: Dezembro 2025 vs 2026) */}
       <div className="bg-surface-card border border-line rounded-xl p-4 sm:p-5 space-y-4">
@@ -761,7 +901,9 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
               Histórico Diário e Acumulado · Dezembro
             </h2>
             <p className="text-xs text-on-surface-muted">
-              Clique num dia para introduzir ou atualizar o valor de vendas de 2026.
+              {isAdmin
+                ? 'Clique num dia para introduzir, atualizar ou apagar o valor de vendas de 2026.'
+                : 'Histórico comparativo diário e acumulado de dezembro (2025 vs 2026).'}
             </p>
           </div>
           <span className="text-xs font-mono tabular-nums text-on-surface-muted">
@@ -780,7 +922,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
                 <th className="py-2.5 px-3 font-bold text-right">Acum. 2026</th>
                 <th className="py-2.5 px-3 font-bold text-right">Cresc. Dia</th>
                 <th className="py-2.5 px-3 font-bold text-right">Cresc. Acum.</th>
-                <th className="py-2.5 px-3 font-bold text-right">Ações</th>
+                {isAdmin && <th className="py-2.5 px-3 font-bold text-right">Ações</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-line-subtle">
@@ -871,50 +1013,53 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
                         <span className="text-on-surface-subtle">—</span>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleEditRow(row)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold text-primary hover:bg-surface-container border border-transparent hover:border-line transition-colors cursor-pointer"
-                          title={has2026 ? 'Editar valor de vendas' : 'Registar valor de vendas'}
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">{has2026 ? 'Editar' : 'Registar'}</span>
-                        </button>
+                    {isAdmin && (
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleEditRow(row)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold text-primary hover:bg-surface-container border border-transparent hover:border-line transition-colors cursor-pointer"
+                            title={has2026 ? 'Editar valor de vendas' : 'Registar valor de vendas'}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">{has2026 ? 'Editar' : 'Registar'}</span>
+                          </button>
 
-                        {has2026 && (
-                          confirmDeleteDate === row.date2026 ? (
-                            <div className="inline-flex items-center gap-1">
+                          {has2026 && (
+                            confirmDeleteDate === row.date2026 ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteEntry(row.date2026)}
+                                  disabled={deletingDate === row.date2026}
+                                  className="px-2 py-1 rounded-md text-[11px] font-bold bg-danger text-on-danger cursor-pointer disabled:opacity-50"
+                                >
+                                  Confirmar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteDate(null)}
+                                  className="px-1.5 py-1 rounded-md text-[11px] font-semibold text-on-surface-muted hover:text-on-surface cursor-pointer"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            ) : (
                               <button
                                 type="button"
-                                onClick={() => void handleDeleteEntry(row.date2026)}
-                                disabled={deletingDate === row.date2026}
-                                className="px-2 py-1 rounded-md text-[11px] font-bold bg-danger text-on-danger cursor-pointer disabled:opacity-50"
+                                onClick={() => setConfirmDeleteDate(row.date2026)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold text-danger-ink hover:bg-danger-tint border border-transparent hover:border-danger-border transition-colors cursor-pointer"
+                                title="Apagar vendas deste dia"
                               >
-                                Confirmar
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Apagar</span>
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteDate(null)}
-                                className="px-1.5 py-1 rounded-md text-[11px] font-semibold text-on-surface-muted hover:text-on-surface cursor-pointer"
-                              >
-                                Cancelar
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteDate(row.date2026)}
-                              className="p-1 rounded-md text-on-surface-subtle hover:text-danger-ink hover:bg-danger-tint transition-colors cursor-pointer"
-                              title="Remover valor registado"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )
-                        )}
-                      </div>
-                    </td>
+                            )
+                          )}
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -964,9 +1109,11 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
                     '—'
                   )}
                 </td>
-                <td className="py-3 px-3 text-right text-xs text-on-surface-subtle font-normal">
-                  {dashboard.enteredDaysCount} dia(s)
-                </td>
+                {isAdmin && (
+                  <td className="py-3 px-3 text-right text-xs text-on-surface-subtle font-normal">
+                    {dashboard.enteredDaysCount} dia(s)
+                  </td>
+                )}
               </tr>
             </tfoot>
           </table>
