@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Collaborator, Article, StockRecord, StockType, StockStatus, StockDateType, StockExcessAction } from '../types/index.ts';
 import { api } from '../services/api.ts';
-import { formatDatePt, isDateInPast } from '../utils/date.ts';
+import { formatDatePt, getTodayDateString, isDateInPast } from '../utils/date.ts';
 import {
   ShoppingBasket,
   AlertTriangle,
@@ -52,7 +52,6 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
   // Modal de Edição / Tratamento
   const [editingRecord, setEditingRecord] = useState<StockRecord | null>(null);
   const [editStatus, setEditStatus] = useState<StockStatus>('POR_TRATAR');
-  const [editTreatmentDate, setEditTreatmentDate] = useState('');
   const [editAssignedTo, setEditAssignedTo] = useState('');
   const [editResolutionNote, setEditResolutionNote] = useState('');
   const [editBoxes, setEditBoxes] = useState<number | ''>('');
@@ -224,7 +223,6 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
         ? 'NAO_CONSIDERADO'
         : 'POR_TRATAR';
     setEditStatus(normalizedStatus);
-    setEditTreatmentDate(rec.treatmentDate);
     setEditAssignedTo(rec.assignedTo || '');
     setEditResolutionNote(rec.resolutionNote || '');
     setEditBoxes(rec.boxes ?? '');
@@ -249,7 +247,6 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
     try {
       await api.updateStock(editingRecord.id, {
         status: editStatus,
-        treatmentDate: editTreatmentDate,
         assignedTo: editAssignedTo.trim(),
         resolutionNote: editResolutionNote,
         boxes: editingRecord.type === 'EXCESSO' && editBoxes !== '' ? Number(editBoxes) : undefined,
@@ -294,7 +291,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
 
   const selectedArticle = articles.find(a => a.id === selectedArticleId) || null;
 
-  // Detetar antecipadamente bloqueio de 3 dias para o artigo selecionado (o servidor valida sempre contra todos os registos)
+  // Detetar antecipadamente bloqueio de 2 dias para o artigo selecionado (o servidor valida sempre contra todos os registos)
   const recentArticleCooldown = (() => {
     if (!selectedArticle || !registrationDate) return null;
     const parseUtcMs = (d: string): number | null => {
@@ -304,7 +301,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
     };
     const refMs = parseUtcMs(registrationDate);
     if (refMs === null) return null;
-    const THREE_DAYS_MS = 3 * 86_400_000;
+    const TWO_DAYS_MS = 2 * 86_400_000;
     let latest: StockRecord | null = null;
     let latestMs = -Infinity;
     for (const s of stocks) {
@@ -313,13 +310,13 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
       const existingDate = s.registrationDate || (s.createdAt ? s.createdAt.slice(0, 10) : '');
       const existingMs = parseUtcMs(existingDate);
       if (existingMs === null) continue;
-      if (Math.abs(refMs - existingMs) < THREE_DAYS_MS && existingMs > latestMs) {
+      if (Math.abs(refMs - existingMs) < TWO_DAYS_MS && existingMs > latestMs) {
         latest = s;
         latestMs = existingMs;
       }
     }
     if (!latest) return null;
-    const unlockDate = new Date(latestMs + THREE_DAYS_MS).toISOString().slice(0, 10);
+    const unlockDate = new Date(latestMs + TWO_DAYS_MS).toISOString().slice(0, 10);
     return { record: latest, unlockDate };
   })();
 
@@ -794,7 +791,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                             para este artigo em {formatDatePt(recentArticleCooldown.record.registrationDate)}.
                           </p>
                           <p className="text-[11px] leading-snug">
-                            Não é possível abrir outro processo durante 3 dias (disponível a partir de{' '}
+                            Não é possível abrir outro processo durante 2 dias (disponível a partir de{' '}
                             <strong>{formatDatePt(recentArticleCooldown.unlockDate)}</strong>), exceto{' '}
                             <strong>Excesso de Stock</strong> com Opção de Seguimento{' '}
                             <strong>"Pedido de Ação"</strong>.
@@ -1047,7 +1044,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                     Gestão Operacional (Privilégio de Decisão)
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-bold text-on-surface-muted mb-1">
                         Estado Operacional
@@ -1065,14 +1062,15 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
 
                     <div>
                       <label className="block text-[11px] font-bold text-on-surface-muted mb-1">
-                        Data de Tratamento
+                        Data de Tratamento (Automática)
                       </label>
-                      <input
-                        type="date"
-                        value={editTreatmentDate}
-                        onChange={e => setEditTreatmentDate(e.target.value)}
-                        className="w-full px-2.5 py-1.5 bg-surface-card border border-line rounded-xl text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand font-medium"
-                      />
+                      <div className="w-full px-2.5 py-1.5 bg-surface-card/70 border border-line-subtle rounded-xl text-xs text-on-surface-muted font-mono tabular-nums flex items-center min-h-[30px]">
+                        {editStatus === 'TRATADO' || editStatus === 'NAO_CONSIDERADO'
+                          ? editingRecord.status === editStatus
+                            ? formatDatePt(editingRecord.treatmentDate)
+                            : formatDatePt(getTodayDateString())
+                          : 'Assumida ao tratar'}
+                      </div>
                     </div>
                   </div>
 

@@ -2260,7 +2260,7 @@ class StorageManager {
     const refMs = parseUtcMs(referenceDate);
     if (refMs === null) return null;
 
-    const THREE_DAYS_MS = 3 * 86_400_000;
+    const TWO_DAYS_MS = 2 * 86_400_000;
     let latestConflict: StockRecord | null = null;
     let latestConflictMs = -Infinity;
 
@@ -2273,7 +2273,7 @@ class StorageManager {
       const existingMs = parseUtcMs(existingDate);
       if (existingMs === null) continue;
 
-      if (Math.abs(refMs - existingMs) < THREE_DAYS_MS && existingMs > latestConflictMs) {
+      if (Math.abs(refMs - existingMs) < TWO_DAYS_MS && existingMs > latestConflictMs) {
         latestConflict = s;
         latestConflictMs = existingMs;
       }
@@ -2281,7 +2281,7 @@ class StorageManager {
 
     if (!latestConflict) return null;
 
-    const unlockDate = new Date(latestConflictMs + THREE_DAYS_MS).toISOString().slice(0, 10);
+    const unlockDate = new Date(latestConflictMs + TWO_DAYS_MS).toISOString().slice(0, 10);
     return { conflict: latestConflict, unlockDate };
   }
 
@@ -2349,7 +2349,7 @@ class StorageManager {
       resolvedExcessAction = payload.excessAction || 'REVISAO_PARAMETROS';
     }
 
-    // Regra de bloqueio de 3 dias por artigo (EXCESSO e ROTURA/REVISÃO),
+    // Regra de bloqueio de 2 dias por artigo (EXCESSO e ROTURA/REVISÃO) desde a última abertura,
     // exceto quando o novo registo é Excesso de Stock com Opção de Seguimento "Pedido de Ação".
     const isPedidoAcaoException =
       payload.type === 'EXCESSO' && resolvedExcessAction === 'PEDIDO_ACAO';
@@ -2368,7 +2368,7 @@ class StorageManager {
         const unlockDatePt = this.formatIsoDatePt(cooldown.unlockDate);
         return {
           success: false,
-          error: `Já existe um processo de ${conflictTypeLabel} aberto para este artigo em ${conflictDatePt}. Não é possível abrir novo processo durante 3 dias (disponível a partir de ${unlockDatePt}), exceto Excesso de Stock com Opção de Seguimento "Pedido de Ação".`,
+          error: `Já existe um processo de ${conflictTypeLabel} aberto para este artigo em ${conflictDatePt}. Não é possível abrir novo processo durante 2 dias (disponível a partir de ${unlockDatePt}), exceto Excesso de Stock com Opção de Seguimento "Pedido de Ação".`,
         };
       }
     }
@@ -2523,35 +2523,11 @@ class StorageManager {
           error: 'Opção inválida. Selecione "Revisão de Parâmetros" ou "Pedido de Ação".',
         };
       }
-      if (payload.excessAction === 'REVISAO_PARAMETROS' && record.excessAction !== 'REVISAO_PARAMETROS') {
-        const cooldown = this.findRecentStockCooldownConflict(
-          record.articleId,
-          record.articleSku,
-          record.registrationDate,
-          record.id
-        );
-        if (cooldown) {
-          const conflictTypeLabel =
-            cooldown.conflict.type === 'EXCESSO' ? 'Excesso de Stock' : 'Rotura/Revisão';
-          const conflictDatePt = this.formatIsoDatePt(
-            cooldown.conflict.registrationDate || cooldown.conflict.createdAt.slice(0, 10)
-          );
-          const unlockDatePt = this.formatIsoDatePt(cooldown.unlockDate);
-          return {
-            success: false,
-            error: `Já existe um processo de ${conflictTypeLabel} para este artigo em ${conflictDatePt}. Durante o período de 3 dias (até ${unlockDatePt}), apenas é permitido Excesso de Stock com "Pedido de Ação".`,
-          };
-        }
-      }
     }
 
     const now = new Date().toISOString();
+    const todayLisbon = getLisbonDateTimeParts().dateStr;
     const changes: string[] = [];
-
-    if (payload.treatmentDate && payload.treatmentDate !== record.treatmentDate) {
-      changes.push(`Data de tratamento: ${record.treatmentDate} -> ${payload.treatmentDate}`);
-      record.treatmentDate = payload.treatmentDate;
-    }
 
     if (payload.status && payload.status !== record.status) {
       changes.push(`Estado: ${record.status} -> ${payload.status}`);
@@ -2559,9 +2535,17 @@ class StorageManager {
       if (payload.status === 'TRATADO' || payload.status === 'NAO_CONSIDERADO') {
         record.resolvedAt = now;
         record.resolvedBy = user.name;
+        if (record.treatmentDate !== todayLisbon) {
+          changes.push(`Data de tratamento: ${record.treatmentDate} -> ${todayLisbon}`);
+          record.treatmentDate = todayLisbon;
+        }
       } else {
         record.resolvedAt = undefined;
         record.resolvedBy = undefined;
+        if (record.treatmentDate !== record.registrationDate) {
+          changes.push(`Data de tratamento: ${record.treatmentDate} -> ${record.registrationDate}`);
+          record.treatmentDate = record.registrationDate;
+        }
       }
     }
 
