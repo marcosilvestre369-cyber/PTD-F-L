@@ -42,14 +42,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, theme, onToggle
   };
 
   return (
-    <div className="min-h-screen bg-surface flex items-center justify-center p-4 sm:p-6 relative">
+    <div className="min-h-screen bg-surface flex items-center justify-center px-4 pt-16 pb-6 sm:p-6 sm:pt-16 md:p-6 relative">
       {/* Alternar Modo Claro / Escuro */}
       <button
         type="button"
         onClick={onToggleTheme}
         title={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
         aria-label={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
-        className="fixed top-4 right-4 p-2.5 rounded-lg bg-surface-card border border-line text-on-surface-muted hover:text-on-surface hover:bg-surface-container transition-colors cursor-pointer"
+        className="fixed top-3 right-3 sm:top-4 sm:right-4 z-50 p-2.5 rounded-lg bg-surface-card/95 backdrop-blur-xs border border-line shadow-sm text-on-surface-muted hover:text-on-surface hover:bg-surface-container transition-colors cursor-pointer"
       >
         {theme === 'dark' ? <Sun className="w-4 h-4 text-primary" /> : <Moon className="w-4 h-4" />}
       </button>

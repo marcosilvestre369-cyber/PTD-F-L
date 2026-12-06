@@ -55,6 +55,7 @@ import {
   deleteDocument,
   syncDocumentsBatch,
   deleteDocumentsBatch,
+  deleteDocumentsByField,
   loadAllFromFirestore,
   getFirebaseConfigInfo,
   isFirestoreInQuotaBackoff,
@@ -112,15 +113,24 @@ export function getWeekBoundsFromDate(dateStr: string, referenceYear?: number): 
   const mon = new Date(utcDate.getTime() - (isoDay - 1) * 86400000);
   const sun = new Date(mon.getTime() + 6 * 86400000);
   const refYear = referenceYear ?? getLisbonDateTimeParts().year;
+  const crossesYear = mon.getUTCFullYear() !== sun.getUTCFullYear();
   const fmtDay = (dt: Date) =>
     `${String(dt.getUTCDate()).padStart(2, '0')}/${String(dt.getUTCMonth() + 1).padStart(2, '0')}${
-      dt.getUTCFullYear() !== refYear ? `/${dt.getUTCFullYear()}` : ''
+      crossesYear || dt.getUTCFullYear() !== refYear ? `/${dt.getUTCFullYear()}` : ''
     }`;
   return {
     weekStart: mon.toISOString().split('T')[0],
     weekEnd: sun.toISOString().split('T')[0],
     weekLabel: `Semana ${fmtDay(mon)} a ${fmtDay(sun)}`,
   };
+}
+
+export function getSuggestedNextWeekLabel(now: Date = new Date()): string {
+  const lisbon = getLisbonDateTimeParts(now);
+  const currentWeek = getWeekBoundsFromDate(lisbon.dateStr, lisbon.year);
+  const [cy, cm, cd] = currentWeek.weekStart.split('-').map(Number);
+  const nextMonStr = new Date(Date.UTC(cy, cm - 1, cd) + 7 * 86400000).toISOString().split('T')[0];
+  return getWeekBoundsFromDate(nextMonStr, lisbon.year).weekLabel;
 }
 
 export function getCollaboratorVisibleWeekWindow(now: Date = new Date()) {
@@ -189,6 +199,7 @@ interface AppStore {
   notifications: InAppNotification[];
   salesEntries: DailySalesEntry[];
   salesPopupAcks: SalesPopupAck[];
+  deletedImportIds?: string[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -218,6 +229,7 @@ class StorageManager {
       notifications: [],
       salesEntries: [],
       salesPopupAcks: [],
+      deletedImportIds: [],
     };
     this.init();
   }
@@ -350,7 +362,7 @@ class StorageManager {
     }
   }
 
-  private async removeFromFirestore(collection: string, id: string): Promise<void> {
+  private async removeFromFirestore(collection: string, id: string): Promise<boolean> {
     const key = `${collection}:${id}`;
     this.mutatedKeys.add(key);
     this.pendingSyncUpserts.delete(key);
@@ -358,9 +370,75 @@ class StorageManager {
     if (!ok) {
       this.pendingSyncDeletes.set(key, { collection, id });
       this.schedulePendingFlush();
+      return false;
     } else {
       this.pendingSyncDeletes.delete(key);
+      return true;
     }
+  }
+
+  private async removeBatchFromFirestore(collection: string, ids: string[]): Promise<boolean> {
+    const uniqueIds = Array.from(new Set((ids || []).filter(Boolean)));
+    if (uniqueIds.length === 0) return true;
+    for (const id of uniqueIds) {
+      const key = `${collection}:${id}`;
+      this.mutatedKeys.add(key);
+      this.pendingSyncUpserts.delete(key);
+    }
+    const ok = await deleteDocumentsBatch(collection, uniqueIds);
+    if (!ok) {
+      for (const id of uniqueIds) {
+        const key = `${collection}:${id}`;
+        this.pendingSyncDeletes.set(key, { collection, id });
+      }
+      this.schedulePendingFlush();
+      return false;
+    }
+    for (const id of uniqueIds) {
+      this.pendingSyncDeletes.delete(`${collection}:${id}`);
+    }
+    return true;
+  }
+
+  private markDeletedImportIds(ids: string[]): void {
+    if (!ids || ids.length === 0) return;
+    const set = new Set(this.store.deletedImportIds || []);
+    for (const id of ids) {
+      if (id) set.add(id);
+    }
+    this.store.deletedImportIds = Array.from(set);
+  }
+
+  private clearDeletedImportId(id: string): void {
+    if (!this.store.deletedImportIds || this.store.deletedImportIds.length === 0) return;
+    const next = this.store.deletedImportIds.filter(item => item !== id);
+    if (next.length !== this.store.deletedImportIds.length) {
+      this.store.deletedImportIds = next;
+      this.saveDirect();
+    }
+  }
+
+  private async purgeImportFromFirestore(
+    importId: string,
+    knownTaskIds: string[] = [],
+    knownMealIds: string[] = []
+  ): Promise<boolean> {
+    const [impDirectOk, impQueryOk, tasksBatchOk, mealsBatchOk, tasksQueryOk, mealsQueryOk] =
+      await Promise.all([
+        this.removeFromFirestore('imports', importId),
+        deleteDocumentsByField('imports', 'id', importId),
+        this.removeBatchFromFirestore('tasks', knownTaskIds),
+        this.removeBatchFromFirestore('meals', knownMealIds),
+        deleteDocumentsByField('tasks', 'importId', importId),
+        deleteDocumentsByField('meals', 'importId', importId),
+      ]);
+
+    const allOk =
+      impDirectOk && impQueryOk && tasksBatchOk && mealsBatchOk && tasksQueryOk && mealsQueryOk;
+    if (allOk) {
+      this.clearDeletedImportId(importId);
+    }
+    return allOk;
   }
 
   private init() {
@@ -384,6 +462,7 @@ class StorageManager {
         this.store.notifications = this.store.notifications || [];
         this.store.salesEntries = this.store.salesEntries || [];
         this.store.salesPopupAcks = this.store.salesPopupAcks || [];
+        this.store.deletedImportIds = this.store.deletedImportIds || [];
 
         // Requisito: Administrador Marco Silvestre não está presente nas tarefas operacionais de loja
         this.store.tasks = this.store.tasks.filter(t => t.mecanographicNumber !== '56359');
@@ -783,6 +862,10 @@ class StorageManager {
     const deltaTasksToPush: DailyTask[] = [];
     const deltaStocksToPush: StockRecord[] = [];
     const deltaPdesToPush: PdeRequest[] = [];
+    const deltaNotifsToPush: InAppNotification[] = [];
+    const staleRemoteImportIds = new Set<string>(this.store.deletedImportIds || []);
+    const staleRemoteTaskIds: string[] = [];
+    const staleRemoteMealIds: string[] = [];
 
     try {
       const remote = await loadAllFromFirestore();
@@ -850,6 +933,10 @@ class StorageManager {
           const remoteTaskMap = new Map<string, DailyTask>();
           for (const rt of remote.tasks) {
             if (rt.mecanographicNumber === '56359') continue;
+            if (rt.importId && staleRemoteImportIds.has(rt.importId)) {
+              staleRemoteTaskIds.push(rt.id);
+              continue;
+            }
             remoteTaskMap.set(rt.id, rt);
             if (this.mutatedKeys.has(`tasks:${rt.id}`)) continue;
             const local = taskMap.get(rt.id);
@@ -872,6 +959,10 @@ class StorageManager {
         if (remote.meals && remote.meals.length > 0) {
           const mealMap = new Map(this.store.meals.map(m => [m.id, m]));
           for (const rm of remote.meals) {
+            if (rm.importId && staleRemoteImportIds.has(rm.importId)) {
+              staleRemoteMealIds.push(rm.id);
+              continue;
+            }
             if (rm.mecanographicNumber !== '56359' && !this.mutatedKeys.has(`meals:${rm.id}`)) {
               mealMap.set(rm.id, rm);
             }
@@ -934,7 +1025,7 @@ class StorageManager {
           }
         }
 
-        // 7. Notificações (preservar estado "lido" local se já foi marcada como lida)
+        // 7. Notificações (preservar estado "lido" local se já foi marcada como lida e enviar diferença para a nuvem)
         if (remote.notifications && remote.notifications.length > 0) {
           const notifMap = new Map(this.store.notifications.map(n => [n.id, n]));
           for (const rn of remote.notifications) {
@@ -942,6 +1033,8 @@ class StorageManager {
             const local = notifMap.get(rn.id);
             if (!local || (!local.read && rn.read)) {
               notifMap.set(rn.id, rn);
+            } else if (local.read && !rn.read) {
+              deltaNotifsToPush.push(local);
             }
           }
           this.store.notifications = Array.from(notifMap.values());
@@ -952,12 +1045,21 @@ class StorageManager {
         if (remote.imports && remote.imports.length > 0) {
           const importMap = new Map(this.store.imports.map(i => [i.id, i]));
           for (const ri of remote.imports) {
+            if (staleRemoteImportIds.has(ri.id)) {
+              continue;
+            }
             if (!this.mutatedKeys.has(`imports:${ri.id}`)) {
               importMap.set(ri.id, ri);
             }
           }
           this.store.imports = Array.from(importMap.values());
-          this.normalizeImportPrecedence();
+          const removedDuplicates = this.normalizeImportPrecedence();
+          for (const dup of removedDuplicates) {
+            staleRemoteImportIds.add(dup.id);
+          }
+          if (removedDuplicates.length > 0) {
+            this.markDeletedImportIds(removedDuplicates.map(d => d.id));
+          }
           changed = true;
         }
 
@@ -1120,6 +1222,17 @@ class StorageManager {
         console.log(`[Firebase] Catálogo sincronizado: ${articleIdsToDelete.length} artigos descontinuados removidos.`);
       }
 
+      // Remover do Firestore quaisquer versões de escalas já eliminadas ou substituídas localmente
+      if (staleRemoteTaskIds.length > 0) {
+        await this.removeBatchFromFirestore('tasks', staleRemoteTaskIds);
+      }
+      if (staleRemoteMealIds.length > 0) {
+        await this.removeBatchFromFirestore('meals', staleRemoteMealIds);
+      }
+      for (const obsoleteImportId of staleRemoteImportIds) {
+        await this.purgeImportFromFirestore(obsoleteImportId);
+      }
+
       // Enviar apenas registos locais comprovadamente mais recentes que a nuvem (ex: após falha temporária anterior)
       if (deltaTasksToPush.length > 0) {
         await this.persistBatchToFirestore('tasks', deltaTasksToPush);
@@ -1129,6 +1242,9 @@ class StorageManager {
       }
       if (deltaPdesToPush.length > 0) {
         await this.persistBatchToFirestore('pdes', deltaPdesToPush);
+      }
+      if (deltaNotifsToPush.length > 0) {
+        await this.persistBatchToFirestore('notifications', deltaNotifsToPush);
       }
     };
 
@@ -2879,6 +2995,7 @@ class StorageManager {
     this.sortImportsNewestFirst();
     const activeByScope = new Map<string, ImportRecord>();
     const superseded: ImportRecord[] = [];
+    const supersededIds = new Set<string>();
 
     for (const imp of this.store.imports) {
       if (imp.status !== 'PUBLICADO') continue;
@@ -2887,12 +3004,52 @@ class StorageManager {
       if (!newest) {
         activeByScope.set(scopeKey, imp);
       } else {
-        imp.status = 'ANULADO';
-        imp.supersededByVersion = newest.version;
         superseded.push(imp);
+        supersededIds.add(imp.id);
       }
     }
+
+    if (supersededIds.size > 0) {
+      this.store.imports = this.store.imports.filter(imp => !supersededIds.has(imp.id));
+    }
     return superseded;
+  }
+
+  public findConflictingImports(
+    weekLabel: string,
+    sourceTypes: Array<'PTD' | 'PTS'>,
+    affectedDates: string[] = []
+  ): ImportRecord[] {
+    const normalizedWeek = (weekLabel || '').trim().toLowerCase();
+    const expandedDates = new Set<string>();
+    for (const dateStr of affectedDates) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) continue;
+      const wb = getWeekBoundsFromDate(dateStr);
+      const [my, mm, md] = wb.weekStart.split('-').map(Number);
+      const monUtc = new Date(Date.UTC(my, mm - 1, md));
+      for (let i = 0; i < 7; i++) {
+        expandedDates.add(new Date(monUtc.getTime() + i * 86400000).toISOString().split('T')[0]);
+      }
+    }
+
+    const activeImportIdsByDate = new Set<string>();
+    if (expandedDates.size > 0) {
+      for (const t of this.store.tasks) {
+        if (t.importId && expandedDates.has(t.date)) activeImportIdsByDate.add(t.importId);
+      }
+      for (const m of this.store.meals) {
+        if (m.importId && expandedDates.has(m.date)) activeImportIdsByDate.add(m.importId);
+      }
+    }
+
+    return this.store.imports.filter(imp => {
+      if (imp.status !== 'PUBLICADO') return false;
+      if (!sourceTypes.includes(imp.sourceType)) return false;
+      const sameWeek = Boolean(normalizedWeek && (imp.week || '').trim().toLowerCase() === normalizedWeek);
+      const sharesRowDate = (imp.rows || []).some((r: any) => r?.date && expandedDates.has(r.date));
+      const sharesTaskOrMealDate = activeImportIdsByDate.has(imp.id);
+      return sameWeek || sharesRowDate || sharesTaskOrMealDate;
+    });
   }
 
   public getImports(): ImportRecord[] {
@@ -2906,7 +3063,7 @@ class StorageManager {
     newMeals: MealSchedule[],
     author: Collaborator
   ): Promise<{ success: boolean; error?: string }> {
-    // Preservar tarefas adicionais
+    // Preservar tarefas adicionais e respostas existentes
     const existingTasksMap = new Map<string, DailyTask>();
     for (const t of this.store.tasks) {
       const key = `${t.mecanographicNumber}_${t.date}_${t.type}_${t.description.trim().toLowerCase()}`;
@@ -2964,13 +3121,17 @@ class StorageManager {
       this.store.imports.unshift(importRecord);
     }
     const supersededImports = this.normalizeImportPrecedence();
+    const supersededIds = supersededImports.map(i => i.id);
+    this.markDeletedImportIds(supersededIds);
 
     this.logAudit(
       author.mecanographicNumber,
       author.name,
       'PUBLICAR_IMPORTACAO',
       'Importação',
-      `Publicado ${importRecord.sourceType} [${importRecord.week}] com ${addedTasks.length} tarefas e ${validMeals.length} refeições`
+      `Publicado ${importRecord.sourceType} [${importRecord.week}] com ${addedTasks.length} tarefas e ${validMeals.length} refeições${
+        supersededIds.length > 0 ? ` (${supersededIds.length} versão(ões) antiga(s) apagada(s))` : ''
+      }`
     );
     this.saveDirect();
 
@@ -2978,12 +3139,14 @@ class StorageManager {
     const newMealIds = new Set(validMeals.map(m => m.id));
     await this.waitBrieflyForFirestore(
       Promise.all([
-        syncDocumentsBatch('imports', [importRecord, ...supersededImports]),
-        deleteDocumentsBatch('tasks', removedTaskIds.filter(id => !newTaskIds.has(id))),
-        deleteDocumentsBatch('meals', removedMealIds.filter(id => !newMealIds.has(id))),
-        syncDocumentsBatch('tasks', addedTasks),
-        syncDocumentsBatch('meals', validMeals),
-      ])
+        this.persistToFirestore('imports', importRecord.id, importRecord),
+        this.removeBatchFromFirestore('tasks', removedTaskIds.filter(id => !newTaskIds.has(id))),
+        this.removeBatchFromFirestore('meals', removedMealIds.filter(id => !newMealIds.has(id))),
+        this.persistBatchToFirestore('tasks', addedTasks),
+        this.persistBatchToFirestore('meals', validMeals),
+        ...supersededIds.map(oldId => this.purgeImportFromFirestore(oldId)),
+      ]),
+      25_000
     );
 
     return { success: true };
@@ -3068,10 +3231,13 @@ class StorageManager {
 
     await this.waitBrieflyForFirestore(
       Promise.all([
-        syncDocument('imports', target.id, target),
-        deleteDocumentsBatch('tasks', removedTaskIds),
-        deleteDocumentsBatch('meals', removedMealIds),
-      ])
+        this.persistToFirestore('imports', target.id, target),
+        this.removeBatchFromFirestore('tasks', removedTaskIds),
+        this.removeBatchFromFirestore('meals', removedMealIds),
+        deleteDocumentsByField('tasks', 'importId', importId),
+        deleteDocumentsByField('meals', 'importId', importId),
+      ]),
+      25_000
     );
 
     return { success: true };
@@ -3081,21 +3247,80 @@ class StorageManager {
     const target = this.store.imports.find(i => i.id === importId);
     if (!target) return { success: false, error: 'Registo de importação não encontrado.' };
 
-    if (target.status === 'PUBLICADO') {
-      const revertRes = await this.revertImport(importId, author);
-      if (!revertRes.success) return revertRes;
+    // Recolher datas associadas para limpar quaisquer tarefas/refeições restantes desta versão
+    const targetDates = new Set<string>();
+    (target.rows || []).forEach((r: any) => {
+      if (r?.date) targetDates.add(r.date);
+    });
+    this.store.tasks.forEach(t => {
+      if (t.importId === importId && t.date) targetDates.add(t.date);
+    });
+    this.store.meals.forEach(m => {
+      if (m.importId === importId && m.date) targetDates.add(m.date);
+    });
+
+    const activeDatesSameSource = new Set<string>();
+    for (const imp of this.store.imports) {
+      if (imp.id === importId || imp.status !== 'PUBLICADO' || imp.sourceType !== target.sourceType) continue;
+      (imp.rows || []).forEach((r: any) => {
+        if (r?.date) activeDatesSameSource.add(r.date);
+      });
     }
 
+    const wasPublished = target.status === 'PUBLICADO';
+    const removedTaskIds: string[] = [];
+    this.store.tasks = this.store.tasks.filter(t => {
+      if (t.type === 'ADICIONAL') return true;
+      if (t.importId === importId) {
+        removedTaskIds.push(t.id);
+        return false;
+      }
+      if (
+        wasPublished &&
+        t.source === target.sourceType &&
+        targetDates.has(t.date) &&
+        !activeDatesSameSource.has(t.date)
+      ) {
+        removedTaskIds.push(t.id);
+        return false;
+      }
+      return true;
+    });
+
+    const removedMealIds: string[] = [];
+    this.store.meals = this.store.meals.filter(m => {
+      if (m.importId === importId) {
+        removedMealIds.push(m.id);
+        return false;
+      }
+      if (
+        wasPublished &&
+        m.source === target.sourceType &&
+        targetDates.has(m.date) &&
+        !activeDatesSameSource.has(m.date)
+      ) {
+        removedMealIds.push(m.id);
+        return false;
+      }
+      return true;
+    });
+
     this.store.imports = this.store.imports.filter(i => i.id !== importId);
+    this.markDeletedImportIds([importId]);
+
     this.logAudit(
       author.mecanographicNumber,
       author.name,
       'ELIMINAR_IMPORTACAO',
       'Importação',
-      `Registo removido do histórico: ${target.fileName} (${target.sourceType} v${target.version} - ${target.week})`
+      `Versão apagada permanentemente da base de dados: ${target.fileName} (${target.sourceType} v${target.version} - ${target.week})`
     );
     this.saveDirect();
-    await this.waitBrieflyForFirestore(deleteDocument('imports', importId));
+
+    await this.waitBrieflyForFirestore(
+      this.purgeImportFromFirestore(importId, removedTaskIds, removedMealIds),
+      25_000
+    );
 
     return { success: true };
   }
@@ -3481,22 +3706,18 @@ class StorageManager {
         }
       }
 
-      // A versão mais atual prevalece: anular automaticamente versões anteriores PUBLICADAS da mesma folha e semana/datas
-      const supersededImports: ImportRecord[] = [];
+      // A versão mais atual prevalece: apagar permanentemente do servidor e base de dados versões anteriores da mesma folha e semana/datas
       const supersededIds = new Set<string>();
       const normalizedWeek = (importRecord.week || '').trim().toLowerCase();
 
       for (const prevImp of this.store.imports) {
         if (prevImp.id === importRecord.id) continue;
-        if (prevImp.sourceType !== importRecord.sourceType || prevImp.status !== 'PUBLICADO') continue;
+        if (prevImp.sourceType !== importRecord.sourceType) continue;
 
-        const sameWeek = normalizedWeek && (prevImp.week || '').trim().toLowerCase() === normalizedWeek;
+        const sameWeek = Boolean(normalizedWeek && (prevImp.week || '').trim().toLowerCase() === normalizedWeek);
         const sharesDate = (prevImp.rows || []).some((r: any) => r?.date && affectedDates.has(r.date));
 
         if (sameWeek || sharesDate) {
-          prevImp.status = 'ANULADO';
-          prevImp.supersededByVersion = importRecord.version;
-          supersededImports.push(prevImp);
           supersededIds.add(prevImp.id);
           (prevImp.rows || []).forEach((r: any) => {
             if (r?.date) affectedDates.add(r.date);
@@ -3504,14 +3725,18 @@ class StorageManager {
         }
       }
 
+      if (supersededIds.size > 0) {
+        this.store.imports = this.store.imports.filter(imp => !supersededIds.has(imp.id));
+      }
+
       this.store.imports.unshift(importRecord);
       const extraSuperseded = this.normalizeImportPrecedence();
       for (const es of extraSuperseded) {
-        if (!supersededIds.has(es.id)) {
-          supersededImports.push(es);
-          supersededIds.add(es.id);
-        }
+        supersededIds.add(es.id);
       }
+
+      const supersededIdList = Array.from(supersededIds);
+      this.markDeletedImportIds(supersededIdList);
 
       // Preservar respostas existentes por chave lógica
       const existingTasksMap = new Map<string, DailyTask>();
@@ -3577,7 +3802,9 @@ class StorageManager {
         user.name,
         'PUBLICAR_IMPORTACAO_EXCEL',
         'Importações',
-        `Importação ${importRecord.sourceType} v${importRecord.version} (${importRecord.fileName}) publicada: ${preparedTasks.length} tarefas e ${validMeals.length} refeições`
+        `Importação ${importRecord.sourceType} v${importRecord.version} (${importRecord.fileName}) publicada: ${preparedTasks.length} tarefas e ${validMeals.length} refeições${
+          supersededIdList.length > 0 ? ` (${supersededIdList.length} versão(ões) anterior(es) apagada(s))` : ''
+        }`
       );
 
       this.saveDirect();
@@ -3585,15 +3812,17 @@ class StorageManager {
       const newTaskIds = new Set(preparedTasks.map(t => t.id));
       const newMealIds = new Set(validMeals.map(m => m.id));
 
-      // Garantir persistência em lote no Firestore sem ultrapassar o timeout do gateway HTTP
+      // Garantir persistência em lote e eliminação definitiva das versões anteriores no Firestore
       await this.waitBrieflyForFirestore(
         Promise.all([
-          syncDocumentsBatch('imports', [importRecord, ...supersededImports]),
-          deleteDocumentsBatch('tasks', removedTaskIds.filter(id => !newTaskIds.has(id))),
-          deleteDocumentsBatch('meals', removedMealIds.filter(id => !newMealIds.has(id))),
-          syncDocumentsBatch('tasks', preparedTasks),
-          syncDocumentsBatch('meals', validMeals),
-        ])
+          this.persistToFirestore('imports', importRecord.id, importRecord),
+          this.removeBatchFromFirestore('tasks', removedTaskIds.filter(id => !newTaskIds.has(id))),
+          this.removeBatchFromFirestore('meals', removedMealIds.filter(id => !newMealIds.has(id))),
+          this.persistBatchToFirestore('tasks', preparedTasks),
+          this.persistBatchToFirestore('meals', validMeals),
+          ...supersededIdList.map(oldId => this.purgeImportFromFirestore(oldId)),
+        ]),
+        25_000
       );
 
       return { success: true };
@@ -3602,15 +3831,17 @@ class StorageManager {
     }
   }
 
-  // --- Notificações na App ---
+  // --- Notificações na App (apenas mensagens por ler permanecem visíveis) ---
   public getNotifications(recipientNumber: string): InAppNotification[] {
-    const user = this.getCollaboratorByNumber(recipientNumber);
+    const normalizedRecipient = String(recipientNumber || '').trim();
+    const user = this.getCollaboratorByNumber(normalizedRecipient);
     const isAdminOrGestor =
       user?.role === 'ADMIN' || user?.role === 'ADMIN_2' || user?.role === 'GESTOR_STOCKS_PDE';
 
     return (this.store.notifications || [])
       .filter(n => {
-        if (n.recipientNumber !== recipientNumber) return false;
+        if (n.read) return false;
+        if (String(n.recipientNumber || '').trim() !== normalizedRecipient) return false;
         if (isAdminOrGestor) {
           return n.category === 'STOCK' || n.category === 'PDE';
         }
@@ -3620,8 +3851,9 @@ class StorageManager {
   }
 
   public async markNotificationAsRead(id: string, recipientNumber: string): Promise<boolean> {
+    const normalizedRecipient = String(recipientNumber || '').trim();
     const notif = (this.store.notifications || []).find(
-      n => n.id === id && n.recipientNumber === recipientNumber
+      n => n.id === id && String(n.recipientNumber || '').trim() === normalizedRecipient
     );
     if (!notif) return false;
     if (notif.read) return true;
@@ -3631,19 +3863,20 @@ class StorageManager {
     return true;
   }
 
-  public async markAllNotificationsAsRead(recipientNumber: string): Promise<boolean> {
+  public async markAllNotificationsAsRead(recipientNumber: string): Promise<number> {
+    const normalizedRecipient = String(recipientNumber || '').trim();
     const updated: InAppNotification[] = [];
     for (const notif of this.store.notifications || []) {
-      if (notif.recipientNumber === recipientNumber && !notif.read) {
+      if (String(notif.recipientNumber || '').trim() === normalizedRecipient && !notif.read) {
         notif.read = true;
         updated.push(notif);
       }
     }
     if (updated.length > 0) {
       this.saveDirect();
-      await this.waitBrieflyForFirestore(this.persistBatchToFirestore('notifications', updated));
+      await this.waitBrieflyForFirestore(this.persistBatchToFirestore('notifications', updated), 15_000);
     }
-    return true;
+    return updated.length;
   }
 
   // --- Cumprimento Semanal e Pontuação Anual de Colaboradores ---

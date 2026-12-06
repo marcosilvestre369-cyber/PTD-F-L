@@ -5,7 +5,7 @@ import type { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { storage, getLisbonDateTimeParts } from './server/storage.ts';
+import { storage, getLisbonDateTimeParts, getSuggestedNextWeekLabel } from './server/storage.ts';
 import { getFirebaseConfigInfo } from './server/firebaseSync.ts';
 import { parseScheduleFile } from './server/pdfParser.ts';
 import { parseScheduleWorkbook, generateScheduleTemplateBuffer, type ImportWorkbookScope } from './server/excelParser.ts';
@@ -467,8 +467,8 @@ app.patch('/api/notifications/:id/read', authenticateToken, limited(async (req, 
 }, { label: 'notifications:read' }));
 
 app.post('/api/notifications/mark-all-read', authenticateToken, limited(async (req, res) => {
-  await storage.markAllNotificationsAsRead(req.user!.mecanographicNumber);
-  return res.json({ success: true });
+  const markedCount = await storage.markAllNotificationsAsRead(req.user!.mecanographicNumber);
+  return res.json({ success: true, markedCount });
 }, { label: 'notifications:mark-all-read' }));
 
 // 4. Hora de refeição
@@ -680,7 +680,7 @@ app.delete('/api/imports/:id', authenticateToken, requireRole(['ADMIN']), limite
   if (!result.success) {
     return res.status(400).json({ error: result.error });
   }
-  return res.json({ success: true, message: 'Registo removido do histórico.' });
+  return res.json({ success: true, message: 'Versão removida permanentemente do servidor e da base de dados.' });
 }, { timeoutMs: HEAVY_TASK_TIMEOUT_MS, label: 'imports:delete' }));
 
 // 9. Auditoria
@@ -807,11 +807,12 @@ app.post('/api/imports/excel-csv/preview', authenticateToken, requireRole(['ADMI
     const buffer = Buffer.from(fileBase64.replace(/^data:.*?;base64,/, ''), 'base64');
     const collaborators = storage.getCollaborators(false);
     const scope: ImportWorkbookScope = sourceType === 'PTD' || sourceType === 'PTS' ? sourceType : 'BOTH';
+    const fallbackWeek = getSuggestedNextWeekLabel();
     const parsed = parseScheduleWorkbook(
       buffer,
       fileName || 'escala.xlsx',
       scope,
-      week || 'Semana 09/11 a 15/11',
+      week || fallbackWeek,
       collaborators,
       undefined,
       { explicitWeekSelected: Boolean(explicitWeekSelected) }
@@ -821,19 +822,42 @@ app.post('/api/imports/excel-csv/preview', authenticateToken, requireRole(['ADMI
       return res.status(400).json({ error: parsed.error, detectedWeeks: parsed.detectedWeeks || [] });
     }
 
-    return res.json(parsed);
+    const safeWeek = parsed.week || week || fallbackWeek;
+    const previewSources: Array<'PTD' | 'PTS'> = [];
+    if ((scope === 'BOTH' || scope === 'PTD') && parsed.hasPtdSheet) previewSources.push('PTD');
+    if ((scope === 'BOTH' || scope === 'PTS') && parsed.hasPtsSheet) previewSources.push('PTS');
+    const previewDates = Array.from(
+      new Set([
+        ...parsed.generatedTasks.map(t => t.date),
+        ...parsed.generatedMeals.map(m => m.date),
+        ...parsed.previewRows.map(r => r.date).filter((d): d is string => Boolean(d)),
+      ])
+    );
+    const existingImportsForWeek = storage
+      .findConflictingImports(safeWeek, previewSources, previewDates)
+      .map(c => ({
+        id: c.id,
+        sourceType: c.sourceType,
+        week: c.week,
+        version: c.version,
+        fileName: c.fileName,
+        publishedAt: c.publishedAt || c.uploadedAt,
+      }));
+
+    return res.json({ ...parsed, existingImportsForWeek });
   } catch (err: any) {
     return res.status(400).json({ error: `Erro ao processar ficheiro .xlsx: ${err.message}` });
   }
 }, { timeoutMs: HEAVY_TASK_TIMEOUT_MS, label: 'imports:excel-preview' }));
 
 app.post('/api/imports/excel-csv/publish', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
-  const { fileBase64, fileName, sourceType, week, explicitWeekSelected } = req.body as {
+  const { fileBase64, fileName, sourceType, week, explicitWeekSelected, overwriteExisting } = req.body as {
     fileBase64?: string;
     fileName?: string;
     sourceType?: ImportWorkbookScope;
     week?: string;
     explicitWeekSelected?: boolean;
+    overwriteExisting?: boolean;
   };
   if (!fileBase64) {
     return res.status(400).json({ error: 'Ficheiro Excel (.xlsx) obrigatório.' });
@@ -846,6 +870,7 @@ app.post('/api/imports/excel-csv/publish', authenticateToken, requireRole(['ADMI
     const buffer = Buffer.from(fileBase64.replace(/^data:.*?;base64,/, ''), 'base64');
     const collaborators = storage.getCollaborators(false);
     const scope: ImportWorkbookScope = sourceType === 'PTD' || sourceType === 'PTS' ? sourceType : 'BOTH';
+    const fallbackWeek = getSuggestedNextWeekLabel();
     const ptdImpId = `imp-ptd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
     const ptsImpId = `imp-pts-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
 
@@ -853,7 +878,7 @@ app.post('/api/imports/excel-csv/publish', authenticateToken, requireRole(['ADMI
       buffer,
       fileName || 'escala.xlsx',
       scope,
-      week || 'Semana 09/11 a 15/11',
+      week || fallbackWeek,
       collaborators,
       { ptdId: ptdImpId, ptsId: ptsImpId },
       { explicitWeekSelected: Boolean(explicitWeekSelected) }
@@ -863,8 +888,37 @@ app.post('/api/imports/excel-csv/publish', authenticateToken, requireRole(['ADMI
       return res.status(400).json({ error: parsed.error, detectedWeeks: parsed.detectedWeeks || [] });
     }
 
-    const safeWeek = parsed.week || week || 'Semana 09/11 a 15/11';
+    const safeWeek = parsed.week || week || fallbackWeek;
     const safeFileName = fileName || 'escala_semanal.xlsx';
+    const sourceTypesToPublish: Array<'PTD' | 'PTS'> = [];
+    if ((scope === 'BOTH' || scope === 'PTD') && parsed.hasPtdSheet) sourceTypesToPublish.push('PTD');
+    if ((scope === 'BOTH' || scope === 'PTS') && parsed.hasPtsSheet) sourceTypesToPublish.push('PTS');
+
+    const parsedDates = Array.from(
+      new Set([
+        ...parsed.generatedTasks.map(t => t.date),
+        ...parsed.generatedMeals.map(m => m.date),
+        ...parsed.previewRows.map(r => r.date).filter((d): d is string => Boolean(d)),
+      ])
+    ).sort();
+
+    const conflicts = storage.findConflictingImports(safeWeek, sourceTypesToPublish, parsedDates);
+    if (conflicts.length > 0 && !overwriteExisting) {
+      return res.status(409).json({
+        requiresConfirmation: true,
+        week: safeWeek,
+        conflictingImports: conflicts.map(c => ({
+          id: c.id,
+          sourceType: c.sourceType,
+          week: c.week,
+          version: c.version,
+          fileName: c.fileName,
+          publishedAt: c.publishedAt || c.uploadedAt,
+        })),
+        error: `Já existe uma escala carregada para "${safeWeek}". Pretende atualizar a semana que está a carregar? A versão mais antiga será apagada do servidor.`,
+      });
+    }
+
     let totalTasksPublished = 0;
     let totalMealsPublished = 0;
 

@@ -409,28 +409,28 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
       </div>
 
       {/* Cartões de Objetivos e Resumo */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {/* Objetivo Mensal Dezembro 2026 */}
-        <div className="bg-surface-card border border-line rounded-xl p-5 flex flex-col justify-between gap-3">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-primary">
-                <Target className="w-4 h-4" />
-                <span>Objetivo Dezembro 2026</span>
+        <div className="bg-surface-card border border-line rounded-xl p-5 flex flex-col justify-between gap-3 min-w-0 overflow-hidden">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-primary min-w-0">
+                <Target className="w-4 h-4 shrink-0" />
+                <span className="truncate">Objetivo Dezembro 2026</span>
               </div>
-              <div className="text-2xl font-extrabold font-mono tabular-nums text-on-surface mt-1.5">
-                {formatEur(dashboard.december2026Total)}
-              </div>
-              <div className="text-xs text-on-surface-muted mt-0.5 font-mono tabular-nums">
-                Meta: {formatEur(dashboard.decemberTarget)}
-              </div>
+              <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums px-2.5 py-1 rounded-lg bg-surface-container border border-line text-primary whitespace-nowrap shrink-0">
+                {dashboard.decemberProgressPct.toLocaleString('pt-PT', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}%
+              </span>
             </div>
-            <span className="text-sm font-extrabold font-mono tabular-nums px-2.5 py-1 rounded-lg bg-surface-container border border-line text-primary">
-              {dashboard.decemberProgressPct.toLocaleString('pt-PT', {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}%
-            </span>
+            <div className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-on-surface leading-tight">
+              {formatEur(dashboard.december2026Total)}
+            </div>
+            <div className="text-xs text-on-surface-muted font-mono tabular-nums">
+              Meta: {formatEur(dashboard.decemberTarget)}
+            </div>
           </div>
 
           <div className="space-y-2">
@@ -443,10 +443,10 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
               />
             </div>
 
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
               {dashboard.decemberSurplus > 0 ? (
                 <span className="font-bold text-success-ink flex items-center gap-1">
-                  <Trophy className="w-3.5 h-3.5" />
+                  <Trophy className="w-3.5 h-3.5 shrink-0" />
                   Meta atingida (+{formatEurNoDecimals(dashboard.decemberSurplus)})
                 </span>
               ) : (
@@ -459,7 +459,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
               )}
               {dashboard.cumulativeGrowthPct !== null && (
                 <span
-                  className={`font-mono tabular-nums font-bold ${
+                  className={`font-mono tabular-nums font-bold whitespace-nowrap ${
                     dashboard.cumulativeGrowthPct >= 0 ? 'text-success-ink' : 'text-danger-ink'
                   }`}
                   title={`Comparação nos ${dashboard.enteredDaysCount} dia(s) registados vs 2025`}
@@ -472,26 +472,26 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
         </div>
 
         {/* Objetivo Anual 2026 (10M €) */}
-        <div className="bg-surface-card border border-line rounded-xl p-5 flex flex-col justify-between gap-3">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-primary">
-                <Trophy className="w-4 h-4" />
-                <span>Objetivo Anual 2026</span>
+        <div className="bg-surface-card border border-line rounded-xl p-5 flex flex-col justify-between gap-3 min-w-0 overflow-hidden">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-primary min-w-0">
+                <Trophy className="w-4 h-4 shrink-0" />
+                <span className="truncate">Objetivo Anual 2026</span>
               </div>
-              <div className="text-2xl font-extrabold font-mono tabular-nums text-on-surface mt-1.5">
-                {formatEur(dashboard.annual2026Total)}
-              </div>
-              <div className="text-xs text-on-surface-muted mt-0.5 font-mono tabular-nums">
-                Meta: 10 000 000 €
-              </div>
+              <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums px-2.5 py-1 rounded-lg bg-surface-container border border-line text-primary whitespace-nowrap shrink-0">
+                {dashboard.annualProgressPct.toLocaleString('pt-PT', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}%
+              </span>
             </div>
-            <span className="text-sm font-extrabold font-mono tabular-nums px-2.5 py-1 rounded-lg bg-surface-container border border-line text-primary">
-              {dashboard.annualProgressPct.toLocaleString('pt-PT', {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}%
-            </span>
+            <div className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-on-surface leading-tight">
+              {formatEur(dashboard.annual2026Total)}
+            </div>
+            <div className="text-xs text-on-surface-muted font-mono tabular-nums">
+              Meta: 10 000 000 €
+            </div>
           </div>
 
           <div className="space-y-2">
@@ -509,10 +509,10 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
               />
             </div>
 
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
               {dashboard.annualSurplus > 0 ? (
                 <span className="font-bold text-success-ink flex items-center gap-1">
-                  <Trophy className="w-3.5 h-3.5" />
+                  <Trophy className="w-3.5 h-3.5 shrink-0" />
                   10M € superados! (+{formatEurNoDecimals(dashboard.annualSurplus)})
                 </span>
               ) : (
@@ -523,7 +523,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
                   </strong>
                 </span>
               )}
-              <span className="font-mono tabular-nums font-semibold text-primary">
+              <span className="font-mono tabular-nums font-semibold text-primary whitespace-nowrap">
                 +{formatEurNoDecimals(dashboard.december2026Total)} dez.
               </span>
             </div>
@@ -531,39 +531,39 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
         </div>
 
         {/* Último Dia Registado vs Mesmo Dia 2025 */}
-        <div className="bg-surface-card border border-line rounded-xl p-5 flex flex-col justify-between gap-3">
+        <div className="bg-surface-card border border-line rounded-xl p-5 flex flex-col justify-between gap-3 min-w-0 overflow-hidden md:col-span-2 xl:col-span-1">
           {dashboard.latestDay && dashboard.latestDay.sales2026 !== null ? (
             <>
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-on-surface-subtle">
-                    <Calendar className="w-4 h-4 text-primary" />
-                    <span>Último Dia · {formatDatePt(dashboard.latestDay.date2026)}</span>
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-on-surface-subtle min-w-0">
+                    <Calendar className="w-4 h-4 text-primary shrink-0" />
+                    <span className="truncate">Último Dia · {formatDatePt(dashboard.latestDay.date2026)}</span>
                   </div>
-                  <div className="text-2xl font-extrabold font-mono tabular-nums text-on-surface mt-1.5">
-                    {formatEur(dashboard.latestDay.sales2026)}
-                  </div>
-                  <div className="text-xs text-on-surface-muted mt-0.5 font-mono tabular-nums">
-                    Dia homólogo 2025: {formatEur(dashboard.latestDay.sales2025)}
+                  <div
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-extrabold font-mono tabular-nums whitespace-nowrap shrink-0 ${
+                      (dashboard.latestDay.dayGrowthPct ?? dashboard.latestDay.dayGrowthAmount ?? 0) >= 0
+                        ? 'bg-success-tint border-success-border text-success-ink'
+                        : 'bg-danger-tint border-danger-border text-danger-ink'
+                    }`}
+                  >
+                    {(dashboard.latestDay.dayGrowthPct ?? dashboard.latestDay.dayGrowthAmount ?? 0) >= 0 ? (
+                      <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <TrendingDown className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{formatSignedPct(dashboard.latestDay.dayGrowthPct)}</span>
                   </div>
                 </div>
-                <div
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-extrabold font-mono tabular-nums ${
-                    (dashboard.latestDay.dayGrowthPct ?? dashboard.latestDay.dayGrowthAmount ?? 0) >= 0
-                      ? 'bg-success-tint border-success-border text-success-ink'
-                      : 'bg-danger-tint border-danger-border text-danger-ink'
-                  }`}
-                >
-                  {(dashboard.latestDay.dayGrowthPct ?? dashboard.latestDay.dayGrowthAmount ?? 0) >= 0 ? (
-                    <TrendingUp className="w-3.5 h-3.5" />
-                  ) : (
-                    <TrendingDown className="w-3.5 h-3.5" />
-                  )}
-                  <span>{formatSignedPct(dashboard.latestDay.dayGrowthPct)}</span>
+                <div className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-on-surface leading-tight">
+                  {formatEur(dashboard.latestDay.sales2026)}
+                </div>
+                <div className="text-xs text-on-surface-muted font-mono tabular-nums">
+                  Dia homólogo 2025: {formatEur(dashboard.latestDay.sales2025)}
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-line-subtle flex items-center justify-between text-xs text-on-surface-muted">
+              <div className="pt-2 border-t border-line-subtle flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-on-surface-muted">
                 <span>Diferença no dia:</span>
                 <span
                   className={`font-mono tabular-nums font-bold ${
@@ -578,15 +578,15 @@ export const SalesView: React.FC<SalesViewProps> = ({ currentUser }) => {
             </>
           ) : (
             <>
-              <div>
+              <div className="space-y-1.5 min-w-0">
                 <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-on-surface-subtle">
-                  <BarChart3 className="w-4 h-4 text-primary" />
+                  <BarChart3 className="w-4 h-4 text-primary shrink-0" />
                   <span>Referência Dezembro 2025</span>
                 </div>
-                <div className="text-2xl font-extrabold font-mono tabular-nums text-on-surface mt-1.5">
+                <div className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-on-surface leading-tight">
                   {formatEur(dashboard.december2025Total)}
                 </div>
-                <div className="text-xs text-on-surface-muted mt-1">
+                <div className="text-xs text-on-surface-muted">
                   Ainda sem vendas registadas em dezembro de 2026.
                 </div>
               </div>

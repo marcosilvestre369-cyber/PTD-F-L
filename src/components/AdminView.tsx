@@ -34,6 +34,105 @@ function formatIpaLevel(level?: number): string {
   return val.toFixed(2).replace('.', ',');
 }
 
+interface YearWeekOption {
+  weekNumber: number;
+  label: string;
+  weekStart: string;
+  weekEnd: string;
+  isCurrentWeek: boolean;
+  isNextWeek: boolean;
+}
+
+function getLisbonTodayParts(): { year: number; month: number; day: number; iso: string } {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Lisbon',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const parts = formatter.formatToParts(new Date());
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  const year = parseInt(map.year, 10) || new Date().getFullYear();
+  const month = parseInt(map.month, 10) || new Date().getMonth() + 1;
+  const day = parseInt(map.day, 10) || new Date().getDate();
+  const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return { year, month, day, iso };
+}
+
+function getMondayUtc(dateUtc: Date): Date {
+  const day = dateUtc.getUTCDay();
+  const isoDay = day === 0 ? 7 : day;
+  return new Date(dateUtc.getTime() - (isoDay - 1) * 86400000);
+}
+
+function formatWeekOptionLabel(mon: Date, sun: Date, refYear: number): string {
+  const crossesYear = mon.getUTCFullYear() !== sun.getUTCFullYear();
+  const fmt = (dt: Date) =>
+    `${String(dt.getUTCDate()).padStart(2, '0')}/${String(dt.getUTCMonth() + 1).padStart(2, '0')}${
+      crossesYear || dt.getUTCFullYear() !== refYear ? `/${dt.getUTCFullYear()}` : ''
+    }`;
+  return `Semana ${fmt(mon)} a ${fmt(sun)}`;
+}
+
+function buildCurrentYearWeeks(): {
+  currentYear: number;
+  weeks: YearWeekOption[];
+  currentWeekLabel: string;
+  nextWeekLabel: string;
+} {
+  const today = getLisbonTodayParts();
+  const currentYear = today.year;
+  const todayUtc = new Date(Date.UTC(today.year, today.month - 1, today.day));
+  const currentMonday = getMondayUtc(todayUtc);
+  const nextMonday = new Date(currentMonday.getTime() + 7 * 86400000);
+  const currentMondayIso = currentMonday.toISOString().split('T')[0];
+  const nextMondayIso = nextMonday.toISOString().split('T')[0];
+
+  const jan1Utc = new Date(Date.UTC(currentYear, 0, 1));
+  let cursor = getMondayUtc(jan1Utc);
+
+  const weeks: YearWeekOption[] = [];
+  let idx = 1;
+  while (cursor.getUTCFullYear() <= currentYear || cursor.getTime() <= nextMonday.getTime()) {
+    const mon = new Date(cursor.getTime());
+    const sun = new Date(mon.getTime() + 6 * 86400000);
+    const monIso = mon.toISOString().split('T')[0];
+    const sunIso = sun.toISOString().split('T')[0];
+    const belongsToYear = mon.getUTCFullYear() === currentYear || sun.getUTCFullYear() === currentYear;
+    const isNext = monIso === nextMondayIso;
+
+    if (belongsToYear || isNext) {
+      weeks.push({
+        weekNumber: idx++,
+        label: formatWeekOptionLabel(mon, sun, currentYear),
+        weekStart: monIso,
+        weekEnd: sunIso,
+        isCurrentWeek: monIso === currentMondayIso,
+        isNextWeek: isNext,
+      });
+    }
+    cursor = new Date(cursor.getTime() + 7 * 86400000);
+    if (idx > 56) break;
+  }
+
+  const currentWeekOpt = weeks.find(w => w.isCurrentWeek);
+  const nextWeekOpt = weeks.find(w => w.isNextWeek);
+
+  return {
+    currentYear,
+    weeks,
+    currentWeekLabel:
+      currentWeekOpt?.label ||
+      formatWeekOptionLabel(currentMonday, new Date(currentMonday.getTime() + 6 * 86400000), currentYear),
+    nextWeekLabel:
+      nextWeekOpt?.label ||
+      formatWeekOptionLabel(nextMonday, new Date(nextMonday.getTime() + 6 * 86400000), currentYear),
+  };
+}
+
 interface AdminViewProps {
   currentUser: Collaborator;
   selectedDate: string;
@@ -96,9 +195,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
   const [articleSuccess, setArticleSuccess] = useState<string | null>(null);
 
   // Importação de Folhas de Cálculo (Excel .xlsx com folhas PTD e PTS)
+  const yearWeeksConfig = React.useMemo(() => buildCurrentYearWeeks(), []);
   const [imports, setImports] = useState<ImportRecord[]>([]);
   const [importSourceType, setImportSourceType] = useState<'BOTH' | 'PTD' | 'PTS'>('BOTH');
-  const [importWeek, setImportWeek] = useState('Semana 09/11 a 15/11');
+  const [importWeek, setImportWeek] = useState(() => buildCurrentYearWeeks().nextWeekLabel);
   const [explicitWeekSelected, setExplicitWeekSelected] = useState(false);
   const [spreadsheetFile, setSpreadsheetFile] = useState<{ name: string; base64: string; size: number } | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -430,8 +530,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
     }
   };
 
-  const handlePublishExcel = async () => {
-    if (!previewData || !spreadsheetFile) return;
+  const executePublishExcel = async (overwriteExisting: boolean) => {
+    if (!spreadsheetFile) {
+      setImportMsg({ success: false, text: 'Por favor, selecione primeiro um ficheiro Excel (.xlsx) para carregar.' });
+      return;
+    }
     setImportLoading(true);
     setImportMsg(null);
 
@@ -442,19 +545,58 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
         sourceType: importSourceType,
         week: importWeek,
         explicitWeekSelected,
+        overwriteExisting,
       });
-      setImportMsg({ success: true, text: res.message || 'Ficheiro .xlsx publicado com sucesso!' });
-      setPreviewData(null);
+      setImportMsg({
+        success: true,
+        text:
+          res.message ||
+          `Ficheiro "${spreadsheetFile.name}" carregado com sucesso (${res.tasksCount} tarefas e ${res.mealsCount} refeições).`,
+      });
       setSpreadsheetFile(null);
+      setPreviewData(null);
+      setDetectedWeeks([]);
       if (fileInputRef.current) fileInputRef.current.value = '';
       const updated = await api.getImports();
       setImports(updated);
       onWeekAdded?.(Array.isArray(res.importedDates) ? res.importedDates[0] : undefined);
     } catch (err: any) {
-      setImportMsg({ success: false, text: err.message || 'Erro ao publicar ficheiro .xlsx.' });
+      if (err?.requiresConfirmation) {
+        const targetWeek = err.week || importWeek;
+        const conflicts: Array<{ sourceType: string; version: number; fileName: string }> = Array.isArray(
+          err.conflictingImports
+        )
+          ? err.conflictingImports
+          : [];
+        const conflictSummary =
+          conflicts.length > 0
+            ? ` (${conflicts.map(c => `${c.sourceType} v${c.version} · ${c.fileName}`).join('; ')})`
+            : '';
+
+        setConfirmModal({
+          title: `Atualizar Escala (${targetWeek})`,
+          message: `Já existe uma escala carregada para "${targetWeek}"${conflictSummary}. Pretende atualizar a semana que está a carregar? A versão mais antiga será apagada permanentemente do servidor e da base de dados.`,
+          confirmLabel: 'Atualizar Semana',
+          isDanger: false,
+          onConfirm: async () => {
+            await executePublishExcel(true);
+          },
+        });
+        return;
+      }
+
+      if (Array.isArray(err?.detectedWeeks) && err.detectedWeeks.length > 0) {
+        setDetectedWeeks(err.detectedWeeks);
+      }
+      setImportMsg({ success: false, text: err.message || 'Erro ao carregar ficheiro .xlsx para a app.' });
     } finally {
       setImportLoading(false);
     }
+  };
+
+  const handlePublishExcel = async () => {
+    if (!previewData || !spreadsheetFile) return;
+    await executePublishExcel(false);
   };
 
   const handleRevertImportClick = (imp: ImportRecord) => {
@@ -483,9 +625,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
 
   const handleDeleteImportClick = (imp: ImportRecord) => {
     setConfirmModal({
-      title: `Remover Registo do Histórico`,
-      message: `Pretende remover permanentemente o registo "${imp.fileName}" (${imp.sourceType} v${imp.version} · ${imp.week}) do histórico?`,
-      confirmLabel: 'Remover Registo',
+      title: `Apagar Versão da Base de Dados`,
+      message: `Pretende apagar permanentemente a versão "${imp.fileName}" (${imp.sourceType} v${imp.version} · ${imp.week}) do servidor e da base de dados?`,
+      confirmLabel: 'Apagar Permanentemente',
       isDanger: true,
       onConfirm: async () => {
         setHistoryMsg(null);
@@ -496,7 +638,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
           onWeekAdded?.();
           setHistoryMsg({
             success: true,
-            text: res.message || `Registo v${imp.version} removido do histórico.`,
+            text: res.message || `Versão v${imp.version} removida permanentemente da base de dados.`,
           });
         } catch (err: any) {
           setHistoryMsg({ success: false, text: `Erro ao remover registo: ${err.message}` });
@@ -506,39 +648,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
   };
 
   const handleUploadToApp = async () => {
-    if (!spreadsheetFile) {
-      setImportMsg({ success: false, text: 'Por favor, selecione primeiro um ficheiro Excel (.xlsx) para carregar.' });
-      return;
-    }
-    setImportLoading(true);
-    setImportMsg(null);
-    try {
-      const res = await api.publishExcelImport({
-        fileBase64: spreadsheetFile.base64,
-        fileName: spreadsheetFile.name,
-        sourceType: importSourceType,
-        week: importWeek,
-        explicitWeekSelected,
-      });
-      setImportMsg({
-        success: true,
-        text: res.message || `Ficheiro "${spreadsheetFile.name}" carregado com sucesso (${res.tasksCount} tarefas e ${res.mealsCount} refeições).`,
-      });
-      setSpreadsheetFile(null);
-      setPreviewData(null);
-      setDetectedWeeks([]);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      const updated = await api.getImports();
-      setImports(updated);
-      onWeekAdded?.(Array.isArray(res.importedDates) ? res.importedDates[0] : undefined);
-    } catch (err: any) {
-      if (Array.isArray(err?.detectedWeeks) && err.detectedWeeks.length > 0) {
-        setDetectedWeeks(err.detectedWeeks);
-      }
-      setImportMsg({ success: false, text: err.message || 'Erro ao carregar ficheiro .xlsx para a app.' });
-    } finally {
-      setImportLoading(false);
-    }
+    await executePublishExcel(false);
   };
 
   return (
@@ -1204,47 +1314,100 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
               </div>
             </div>
 
-            {/* Passo 2: Seleção de Semana */}
+            {/* Passo 2: Seleção de Semana (qualquer semana do ano em vigor; sugerida = semana seguinte) */}
             <div className="space-y-2">
-              <label className="block text-xs font-bold text-on-surface-muted">
-                2. Escolha a Semana a que se referem *
-              </label>
-              <div className="flex flex-wrap gap-1.5 mb-2">
-                {[
-                  'Semana 09/11 a 15/11',
-                  'Semana 16/11 a 22/11',
-                  'Semana 23/11 a 29/11',
-                  'Semana 30/11 a 06/12',
-                ].map(preset => (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-on-surface-muted">
+                  2. Escolha a Semana a que se referem * ({yearWeeksConfig.currentYear})
+                </label>
+                <div className="flex flex-wrap gap-1.5">
                   <button
-                    key={preset}
                     type="button"
                     onClick={() => {
-                      setImportWeek(preset);
+                      setImportWeek(yearWeeksConfig.nextWeekLabel);
                       setExplicitWeekSelected(true);
                       setPreviewData(null);
                     }}
                     className={`text-[11px] px-2.5 py-1 rounded-lg border font-medium transition-colors cursor-pointer ${
-                      importWeek === preset
+                      importWeek === yearWeeksConfig.nextWeekLabel
                         ? 'bg-primary text-on-primary border-primary'
                         : 'bg-surface-container hover:bg-surface-hover text-on-surface border-line'
                     }`}
                   >
-                    {preset}
+                    Próxima Semana (Sugerida)
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportWeek(yearWeeksConfig.currentWeekLabel);
+                      setExplicitWeekSelected(true);
+                      setPreviewData(null);
+                    }}
+                    className={`text-[11px] px-2.5 py-1 rounded-lg border font-medium transition-colors cursor-pointer ${
+                      importWeek === yearWeeksConfig.currentWeekLabel
+                        ? 'bg-primary text-on-primary border-primary'
+                        : 'bg-surface-container hover:bg-surface-hover text-on-surface border-line'
+                    }`}
+                  >
+                    Semana Atual
+                  </button>
+                </div>
               </div>
-              <input
-                type="text"
-                value={importWeek}
-                onChange={e => {
-                  setImportWeek(e.target.value);
-                  setExplicitWeekSelected(true);
-                  setPreviewData(null);
-                }}
-                placeholder="Ex: Semana 16/11 a 22/11"
-                className="w-full sm:w-96 px-3 py-2 bg-surface-container border border-line rounded-xl focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-amber-brand text-on-surface font-semibold text-xs"
-              />
+
+              {(() => {
+                const loadedWeeksNormalized = new Set(
+                  imports
+                    .filter(i => i.status === 'PUBLICADO')
+                    .map(i => (i.week || '').trim().toLowerCase())
+                );
+                const hasCustomValue = !yearWeeksConfig.weeks.some(w => w.label === importWeek);
+                const isSelectedWeekAlreadyLoaded = loadedWeeksNormalized.has((importWeek || '').trim().toLowerCase());
+
+                return (
+                  <div className="space-y-1.5">
+                    <select
+                      value={importWeek}
+                      onChange={e => {
+                        setImportWeek(e.target.value);
+                        setExplicitWeekSelected(true);
+                        setPreviewData(null);
+                      }}
+                      className="w-full sm:w-[28rem] px-3 py-2.5 bg-surface-container border border-line rounded-xl focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-amber-brand text-on-surface font-semibold text-xs cursor-pointer"
+                    >
+                      {hasCustomValue && importWeek && (
+                        <option value={importWeek}>
+                          {importWeek}
+                          {isSelectedWeekAlreadyLoaded ? ' · Já carregada' : ''}
+                        </option>
+                      )}
+                      {yearWeeksConfig.weeks.map(w => {
+                        const isLoaded = loadedWeeksNormalized.has(w.label.trim().toLowerCase());
+                        const tags: string[] = [];
+                        if (w.isNextWeek) tags.push('Próxima Semana — Sugerida');
+                        if (w.isCurrentWeek) tags.push('Semana Atual');
+                        if (isLoaded) tags.push('Já carregada');
+                        const suffix = tags.length > 0 ? ` (${tags.join(' · ')})` : '';
+                        return (
+                          <option key={w.weekStart} value={w.label}>
+                            S{String(w.weekNumber).padStart(2, '0')} · {w.label}
+                            {suffix}
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    {isSelectedWeekAlreadyLoaded && (
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-ink bg-amber-tint border border-amber-border px-2.5 py-1 rounded-lg">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Esta semana já tem uma escala carregada. Ao publicar será pedida confirmação e a versão anterior será apagada do servidor.
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {detectedWeeks.length > 0 && (
                 <div className="pt-1 space-y-1">
                   <span className="block text-[11px] font-bold text-amber-ink">
@@ -1463,7 +1626,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                     Histórico dos Últimos 6 Ficheiros Carregados
                   </h3>
                   <p className="text-[11px] text-on-surface-muted">
-                    A versão mais atual publicada prevalece automaticamente e substitui versões anteriores da mesma semana.
+                    Ao atualizar uma semana já carregada, a versão mais antiga é apagada permanentemente do servidor e da base de dados.
                   </p>
                 </div>
               </div>

@@ -121,6 +121,11 @@ export const api = {
         if (data && Array.isArray(data.detectedWeeks)) {
           err.detectedWeeks = data.detectedWeeks;
         }
+        if (data && data.requiresConfirmation) {
+          err.requiresConfirmation = true;
+          err.week = data.week;
+          err.conflictingImports = Array.isArray(data.conflictingImports) ? data.conflictingImports : [];
+        }
         throw err;
       }
 
@@ -315,8 +320,9 @@ export const api = {
   },
 
   async markAllNotificationsRead() {
-    return this.request<{ success: boolean }>('/api/notifications/mark-all-read', {
+    return this.request<{ success: boolean; markedCount?: number }>('/api/notifications/mark-all-read', {
       method: 'POST',
+      body: JSON.stringify({}),
     });
   },
 
@@ -604,6 +610,7 @@ export const api = {
     sourceType: 'BOTH' | 'PTD' | 'PTS';
     week?: string;
     explicitWeekSelected?: boolean;
+    overwriteExisting?: boolean;
   }): Promise<any> {
     return this.request<any>('/api/imports/excel-csv/publish', {
       method: 'POST',

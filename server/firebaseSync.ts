@@ -10,6 +10,8 @@ import {
   getDoc,
   getDocs,
   collection,
+  query,
+  where,
   writeBatch,
   getDocFromServer,
   Firestore,
@@ -332,6 +334,40 @@ export async function deleteDocumentsBatch(collectionName: string, ids: string[]
     return true;
   } catch (err) {
     noteFirestoreError(`deleteDocumentsBatch(${collectionName})`, err);
+    return false;
+  }
+}
+
+/**
+ * Remove todos os documentos de uma coleção no Firestore cujo campo iguale o valor indicado
+ * (garante eliminação de documentos órfãos mesmo que já não existam em memória local).
+ */
+export async function deleteDocumentsByField(
+  collectionName: string,
+  fieldName: string,
+  value: string
+): Promise<boolean> {
+  if (!value) return true;
+  if (isFirestoreInQuotaBackoff()) return false;
+  const firestore = initFirebase();
+  if (!firestore) return false;
+
+  try {
+    const q = query(collection(firestore, collectionName), where(fieldName, '==', value));
+    const snap = await withTimeout(
+      getDocs(q),
+      FIRESTORE_OP_TIMEOUT_MS,
+      `deleteDocumentsByField.query(${collectionName}.${fieldName})`,
+      null
+    );
+    if (!snap) return false;
+    if (snap.empty) return true;
+
+    const docIds: string[] = [];
+    snap.forEach(d => docIds.push(d.id));
+    return await deleteDocumentsBatch(collectionName, docIds);
+  } catch (err) {
+    noteFirestoreError(`deleteDocumentsByField(${collectionName}.${fieldName})`, err);
     return false;
   }
 }

@@ -58,27 +58,32 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const [brandImgError, setBrandImgError] = useState(false);
 
-  // Notificações na App
+  // Notificações na App (apenas por ler)
   const [notifications, setNotifications] = useState<InAppNotification[]>([]);
   const [toastNotif, setToastNotif] = useState<InAppNotification | null>(null);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
-  const previousNotifIdsRef = useRef<Set<string>>(new Set());
+  const [isMarkingAllRead, setIsMarkingAllRead] = useState(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const hasLoadedNotifsOnceRef = useRef(false);
   const isFetchingNotifsRef = useRef(false);
+  const mutatingNotifsRef = useRef(false);
   const lastFetchAtRef = useRef(0);
   const toastTimeoutRef = useRef<number | null>(null);
 
   const fetchNotifications = async (force = false, signal?: AbortSignal) => {
     if (typeof document !== 'undefined' && document.hidden && !force) return;
-    if (isFetchingNotifsRef.current) return;
+    if (isFetchingNotifsRef.current || mutatingNotifsRef.current) return;
     const now = Date.now();
     if (!force && now - lastFetchAtRef.current < 5000) return;
 
     isFetchingNotifsRef.current = true;
     try {
-      const list = await api.getNotifications(signal);
+      const rawList = await api.getNotifications(signal);
+      if (mutatingNotifsRef.current) return;
+      const unreadList = rawList.filter(n => !n.read);
       lastFetchAtRef.current = Date.now();
-      if (previousNotifIdsRef.current.size > 0) {
-        const newlyAdded = list.find(n => !n.read && !previousNotifIdsRef.current.has(n.id));
+      if (hasLoadedNotifsOnceRef.current) {
+        const newlyAdded = unreadList.find(n => !seenNotifIdsRef.current.has(n.id));
         if (newlyAdded) {
           setToastNotif(newlyAdded);
           if (toastTimeoutRef.current !== null) {
@@ -87,8 +92,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           toastTimeoutRef.current = window.setTimeout(() => setToastNotif(null), 8000);
         }
       }
-      previousNotifIdsRef.current = new Set(list.map(n => n.id));
-      setNotifications(list);
+      unreadList.forEach(n => seenNotifIdsRef.current.add(n.id));
+      hasLoadedNotifsOnceRef.current = true;
+      setNotifications(unreadList);
     } catch (err) {
       if (!api.isAbortError(err)) {
         console.warn('Erro ao carregar notificações:', err);
@@ -99,7 +105,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   useEffect(() => {
-    previousNotifIdsRef.current = new Set();
+    seenNotifIdsRef.current = new Set();
+    hasLoadedNotifsOnceRef.current = false;
     lastFetchAtRef.current = 0;
     setIsNotifOpen(false);
     const controller = new AbortController();
@@ -132,7 +139,8 @@ export const Navbar: React.FC<NavbarProps> = ({
     fetchNotifications(false);
   }, [activeTab]);
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const unreadNotifications = notifications.filter(n => !n.read);
+  const unreadCount = unreadNotifications.length;
 
   const getTargetTabForNotification = (notif: InAppNotification): 'tarefas' | 'stocks' | 'pde' => {
     if (notif.category === 'STOCK' || notif.stockId) return 'stocks';
@@ -141,47 +149,59 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   const handleOpenNotification = async (notif: InAppNotification) => {
-    if (!notif.read) {
-      try {
-        await api.markNotificationRead(notif.id);
-        setNotifications(prev =>
-          prev.map(n => (n.id === notif.id ? { ...n, read: true } : n))
-        );
-      } catch (err) {
-        console.warn('Erro ao desmarcar notificação:', err);
-      }
-    }
-    setToastNotif(null);
+    seenNotifIdsRef.current.add(notif.id);
+    setNotifications(prev => prev.filter(n => n.id !== notif.id));
+    setToastNotif(prev => (prev?.id === notif.id ? null : prev));
     setIsNotifOpen(false);
+
     onTabChange(getTargetTabForNotification(notif));
     if (notif.date && (isAnyAdmin || availableDates.some(d => d.date === notif.date))) {
       onDateChange(notif.date);
     }
+
+    mutatingNotifsRef.current = true;
+    try {
+      await api.markNotificationRead(notif.id);
+    } catch (err) {
+      console.warn('Erro ao marcar notificação como lida:', err);
+      mutatingNotifsRef.current = false;
+      void fetchNotifications(true);
+      return;
+    } finally {
+      mutatingNotifsRef.current = false;
+    }
   };
 
   const handleMarkAllRead = async () => {
+    if (isMarkingAllRead || unreadCount === 0) return;
+    setIsMarkingAllRead(true);
+    mutatingNotifsRef.current = true;
+    const previousNotifications = unreadNotifications;
+    previousNotifications.forEach(n => seenNotifIdsRef.current.add(n.id));
+    setNotifications([]);
+    setToastNotif(null);
+
     try {
       await api.markAllNotificationsRead();
-      setNotifications(prev => prev.map(n => ({ ...n, read: true })));
-      setToastNotif(null);
+      lastFetchAtRef.current = Date.now();
     } catch (err) {
       console.warn('Erro ao marcar todas como lidas:', err);
+      setNotifications(previousNotifications);
+    } finally {
+      mutatingNotifsRef.current = false;
+      setIsMarkingAllRead(false);
     }
   };
 
-  const handleBellClick = async () => {
-    if (isManagerBell) {
-      setIsNotifOpen(prev => !prev);
-      setToastNotif(null);
-      return;
-    }
-
-    const targetNotif = notifications.find(n => !n.read) || notifications[0];
-    if (targetNotif) {
-      await handleOpenNotification(targetNotif);
-    } else {
-      onTabChange('tarefas');
-    }
+  const handleBellClick = () => {
+    setIsNotifOpen(prev => {
+      const next = !prev;
+      if (next) {
+        setToastNotif(null);
+        void fetchNotifications(true);
+      }
+      return next;
+    });
   };
 
   const weeksMap = availableDates.reduce<Record<string, AvailableDate[]>>((acc, item) => {
@@ -233,7 +253,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     <>
       <header className="sticky top-0 z-30 bg-surface-card/95 backdrop-blur-md border-b border-line max-w-full overflow-hidden">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between gap-2 sm:gap-4 h-16">
+          <div className="flex items-center justify-between gap-2 sm:gap-4 h-14">
             {/* Marca — Secção Frutas e Legumes */}
             <div className="flex items-center gap-2.5 shrink-0">
               <div className="w-9 h-9 rounded-xl bg-surface-container border border-line flex items-center justify-center overflow-hidden shrink-0">
@@ -254,29 +274,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <span className="hidden sm:inline">Frutas e Legumes</span>
               </span>
             </div>
-
-            {/* Navegação Principal — Desktop */}
-            <nav className="hidden md:flex items-center gap-1" aria-label="Navegação principal">
-              {visibleNavItems.map(item => {
-                const Icon = item.icon;
-                const isActive = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onTabChange(item.id)}
-                    className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs lg:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isActive
-                        ? 'bg-primary text-on-primary'
-                        : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-container'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
 
             {/* Zona de Ações: Data, Perfil, Tema, Notificações, Sair */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -376,8 +373,11 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
           </div>
 
-          {/* Navegação Mobile */}
-          <div className="md:hidden flex items-center justify-around py-1.5 border-t border-line-subtle overflow-x-auto text-xs gap-1">
+          {/* Navegação Principal — Barra dedicada sem sobreposição em PC, Tablet e Telemóvel */}
+          <nav
+            className="flex items-center justify-start py-2 border-t border-line-subtle overflow-x-auto text-xs sm:text-sm gap-1.5"
+            aria-label="Navegação principal"
+          >
             {visibleNavItems.map(item => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
@@ -386,34 +386,34 @@ export const Navbar: React.FC<NavbarProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => onTabChange(item.id)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                     isActive
                       ? 'bg-primary text-on-primary'
-                      : 'text-on-surface-muted hover:text-on-surface'
+                      : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-container'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                   <span>{item.label}</span>
                 </button>
               );
             })}
-          </div>
+          </nav>
         </div>
       </header>
 
-      {/* Painel de Notificações de Stocks e PDE */}
-      {isManagerBell && isNotifOpen && (
+      {/* Painel de Notificações por Ler */}
+      {isNotifOpen && (
         <>
           <div
             className="fixed inset-0 z-40 bg-black/35"
             onClick={() => setIsNotifOpen(false)}
           />
-          <div className="fixed top-16 left-2 right-2 sm:left-auto sm:right-6 sm:w-96 z-50 bg-surface-card border border-line rounded-xl shadow-lg overflow-hidden flex flex-col max-h-[75vh]">
+          <div className="fixed top-14 left-2 right-2 sm:left-auto sm:right-6 sm:w-96 z-50 bg-surface-card border border-line rounded-xl shadow-lg overflow-hidden flex flex-col max-h-[75vh]">
             <div className="px-4 py-3 bg-surface-container border-b border-line flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <Bell className="w-4 h-4 text-primary shrink-0" />
                 <span className="text-xs font-bold text-on-surface truncate">
-                  Notificações · Stocks e PDE
+                  {isManagerBell ? 'Notificações · Stocks e PDE' : 'Notificações · Tarefas'}
                 </span>
                 {unreadCount > 0 && (
                   <span className="text-[11px] font-mono tabular-nums font-bold text-danger-ink">
@@ -426,11 +426,12 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <button
                     type="button"
                     onClick={handleMarkAllRead}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline cursor-pointer"
-                    title="Marcar todas como lidas"
+                    disabled={isMarkingAllRead}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold text-primary hover:bg-surface-card transition-colors cursor-pointer disabled:opacity-50"
+                    title="Marcar todas as notificações como lidas"
                   >
                     <CheckCheck className="w-3.5 h-3.5" />
-                    <span>Ler todas</span>
+                    <span>{isMarkingAllRead ? 'A limpar...' : 'Ler todas'}</span>
                   </button>
                 )}
                 <button
@@ -445,39 +446,40 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
 
             <div className="overflow-y-auto divide-y divide-line-subtle">
-              {notifications.length === 0 ? (
+              {unreadNotifications.length === 0 ? (
                 <div className="p-6 text-center text-xs text-on-surface-muted">
-                  Sem notificações recentes de Stocks ou PDE adicionadas por colaboradores.
+                  Sem notificações por ler.
                 </div>
               ) : (
-                notifications.slice(0, 30).map(n => {
+                unreadNotifications.slice(0, 50).map(n => {
                   const isStock = n.category === 'STOCK' || Boolean(n.stockId);
+                  const isPde = n.category === 'PDE' || Boolean(n.pdeId);
                   return (
                     <button
                       key={n.id}
                       type="button"
                       onClick={() => handleOpenNotification(n)}
-                      className={`w-full text-left p-3.5 transition-colors hover:bg-surface-container cursor-pointer flex items-start gap-3 ${
-                        !n.read ? 'bg-surface-container/60' : 'bg-surface-card'
-                      }`}
+                      className="w-full text-left p-3.5 transition-colors hover:bg-surface-container bg-surface-container/45 cursor-pointer flex items-start gap-3"
                     >
                       <div
                         className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
-                          isStock
-                            ? 'bg-surface-container border-line text-primary'
-                            : 'bg-danger-tint border-danger-border text-danger-ink'
+                          isPde
+                            ? 'bg-danger-tint border-danger-border text-danger-ink'
+                            : 'bg-surface-container border-line text-primary'
                         }`}
                       >
                         {isStock ? (
                           <ShoppingBasket className="w-4 h-4" />
-                        ) : (
+                        ) : isPde ? (
                           <Apple className="w-4 h-4" />
+                        ) : (
+                          <ClipboardCheck className="w-4 h-4" />
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2 text-[11px] text-on-surface-subtle">
-                          <span className={`font-semibold ${isStock ? 'text-primary' : 'text-danger-ink'}`}>
-                            {isStock ? 'Stocks' : 'PDE'}
+                          <span className={`font-semibold ${isPde ? 'text-danger-ink' : 'text-primary'}`}>
+                            {isStock ? 'Stocks' : isPde ? 'PDE' : 'Tarefa'}
                           </span>
                           <span className="font-mono tabular-nums">{n.date}</span>
                         </div>
