@@ -60,6 +60,7 @@ import {
   deleteDocumentsBatch,
   deleteDocumentsByField,
   loadAllFromFirestore,
+  loadAuditsFromFirestore,
   getFirebaseConfigInfo,
   isFirestoreInQuotaBackoff,
 } from './firebaseSync.ts';
@@ -193,9 +194,12 @@ function normalizePdeStatus(raw: string | undefined): PdeStatus {
   return 'PENDENTE';
 }
 
+const IPA_HISTORY_RECOVERY_VERSION = '2026-12-06-v2';
+
 interface AppStore {
   catalogVersion?: string;
   officialLaunchResetApplied?: string;
+  ipaHistoryRecoveryVersion?: string;
   collaborators: Collaborator[];
   articles: Article[];
   tasks: DailyTask[];
@@ -777,21 +781,191 @@ class StorageManager {
     return { type: 'SECUNDARIA', source: 'PTS' };
   }
 
+  private normalizeNameForMatch(value: string): string {
+    return (value || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase();
+  }
+
+  private resolveCollaboratorForAudit(authorNumber?: string, authorName?: string): Collaborator | undefined {
+    let numClean = String(authorNumber || '').trim();
+    if (numClean === '56813' || numClean === '508913') numClean = '50813';
+    if (numClean) {
+      const byNum = this.store.collaborators.find(
+        c => String(c.mecanographicNumber || '').trim() === numClean
+      );
+      if (byNum) return byNum;
+    }
+    const normName = this.normalizeNameForMatch(authorName || '');
+    if (normName) {
+      const byName = this.store.collaborators.find(
+        c => this.normalizeNameForMatch(c.name) === normName
+      );
+      if (byName) return byName;
+    }
+    return undefined;
+  }
+
+  private mergeExtraAuditsIntoStore(extraAudits: AuditLog[]): number {
+    if (!extraAudits || extraAudits.length === 0) return 0;
+    const existingKeys = new Set<string>();
+    for (const a of this.store.audits || []) {
+      existingKeys.add(a.id);
+      existingKeys.add(`${a.timestamp}::${a.authorNumber}::${a.action}::${a.details}`);
+    }
+    let added = 0;
+    for (const ea of extraAudits) {
+      if (!ea || !ea.action || !ea.timestamp) continue;
+      if (ea.timestamp < OFFICIAL_LAUNCH_CUTOFF_ISO && ea.action !== 'RESET_INICIO_OFICIAL') continue;
+      const sig = `${ea.timestamp}::${ea.authorNumber}::${ea.action}::${ea.details}`;
+      if (existingKeys.has(ea.id) || existingKeys.has(sig)) continue;
+      existingKeys.add(ea.id);
+      existingKeys.add(sig);
+      this.store.audits.push(ea);
+      added += 1;
+    }
+    if (added > 0) {
+      this.store.audits.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+      if (this.store.audits.length > 1500) {
+        this.store.audits.length = 1500;
+      }
+    }
+    return added;
+  }
+
   /**
-   * Recuperação automática de segurança:
-   * 1) Se um import PUBLICADO teve as suas tarefas apagadas na nuvem pela antiga condição de corrida,
-   *    reconstrói as tarefas em falta a partir das linhas guardadas no registo de importação.
-   * 2) Reconstrói registos IPA em falta a partir do histórico local de auditoria (ASSINALAR_TAREFA).
-   * 3) Faz backfill dos snapshots IPA diários para todos os dias fechados ou já assinalados.
+   * Recuperação automática de segurança a partir do Histórico Operacional Detalhado:
+   * 0) Restaura tarefas vivas cujo estado foi reposto para POR_ASSINALAR apesar de terem histórico pós-arranque.
+   * 1) Analisa TODAS as auditorias (locais + Firestore) para ASSINALAR_TAREFA (incluindo descrições multi-linha)
+   *    e CRIAR_TAREFA_ADICIONAL (incluindo pontos IPA personalizados).
+   * 2) Recupera tarefas de importações PUBLICADAS apagadas pela antiga condição de corrida.
+   * 3) Atualiza tarefas vivas e snapshots IPA em falta ou presos em POR_ASSINALAR a partir da auditoria.
+   * 4) Faz backfill dos snapshots IPA diários para todos os dias fechados ou já assinalados.
    */
-  private recoverMissingTasksAndIpaHistory(): {
+  private recoverMissingTasksAndIpaHistory(extraAudits: AuditLog[] = []): {
+    auditsScanned: number;
+    auditTaskEventsFound: number;
     recoveredTasks: DailyTask[];
     changedSnapshots: IpaDaySnapshot[];
   } {
     const recoveredTasks: DailyTask[] = [];
     const changedSnapshotsMap = new Map<string, IpaDaySnapshot>();
 
-    // Passo 1: Construir índice de respostas a partir de auditorias locais (mais antiga -> mais recente)
+    // Passo 0: Verificar tarefas vivas com histórico pós-arranque que perderam o estado assinalado
+    for (const t of this.store.tasks || []) {
+      if (!t.date || t.date < OFFICIAL_LAUNCH_DATE || this.isExcludedFromTasks(t.mecanographicNumber)) {
+        continue;
+      }
+      if (t.status === 'POR_ASSINALAR' && !t.answeredAt && Array.isArray(t.history) && t.history.length > 0) {
+        const postLaunchAnswered = [...t.history]
+          .filter(
+            h =>
+              h &&
+              h.status !== 'POR_ASSINALAR' &&
+              h.answeredAt &&
+              h.answeredAt >= OFFICIAL_LAUNCH_CUTOFF_ISO
+          )
+          .sort((a, b) => (a.answeredAt || '').localeCompare(b.answeredAt || ''));
+        const latest = postLaunchAnswered[postLaunchAnswered.length - 1];
+        if (latest) {
+          t.status = latest.status;
+          t.answeredAt = latest.answeredAt;
+          t.answeredBy = latest.answeredBy;
+          t.updatedAt = latest.answeredAt;
+          recoveredTasks.push(t);
+        }
+      }
+    }
+
+    // Combinar todas as auditorias (locais + extra do Firestore) sem duplicados
+    const combinedAuditMap = new Map<string, AuditLog>();
+    for (const a of [...(this.store.audits || []), ...(extraAudits || [])]) {
+      if (!a || !a.action || !a.timestamp) continue;
+      const key = `${a.timestamp}::${a.authorNumber}::${a.action}::${a.details}`;
+      if (!combinedAuditMap.has(key)) {
+        combinedAuditMap.set(key, a);
+      }
+    }
+    const chronoAudits = Array.from(combinedAuditMap.values()).sort((a, b) =>
+      (a.timestamp || '').localeCompare(b.timestamp || '')
+    );
+
+    // Índice de tarefas adicionais criadas (para recuperar pontos IPA personalizados e data exata)
+    const additionalTaskMetaByKey = new Map<
+      string,
+      {
+        mecanographicNumber: string;
+        date: string;
+        description: string;
+        ipaPoints?: TaskIpaPoints;
+      }
+    >();
+    const parseDecimalPt = (raw?: string): number | null => {
+      if (!raw) return null;
+      const num = Number(raw.trim().replace(',', '.'));
+      return Number.isFinite(num) ? roundIpa(num) : null;
+    };
+
+    for (const entry of chronoAudits) {
+      if (entry.action !== 'CRIAR_TAREFA_ADICIONAL' || !entry.details) continue;
+      const addMatch = entry.details.match(
+        /^Atribuída a (.+?) em (\d{4}-\d{2}-\d{2}): ([\s\S]+?)(?:\s*\[IPA:\s*Por assinalar\s*([-\d.,]+),\s*Feita\s*([-\d.,]+),\s*Não feita\s*([-\d.,]+)\])?\s*$/
+      );
+      if (!addMatch) continue;
+      const targetColab = this.resolveCollaboratorForAudit(undefined, addMatch[1]);
+      if (!targetColab || targetColab.role !== 'COLABORADOR') continue;
+      const dateStr = addMatch[2];
+      if (dateStr < OFFICIAL_LAUNCH_DATE) continue;
+      const desc = addMatch[3].trim();
+      const pendingPts = parseDecimalPt(addMatch[4]);
+      const donePts = parseDecimalPt(addMatch[5]);
+      const notDonePts = parseDecimalPt(addMatch[6]);
+      const customIpa =
+        pendingPts !== null && donePts !== null && notDonePts !== null
+          ? { pending: pendingPts, done: donePts, notDone: notDonePts }
+          : undefined;
+      const key = `${targetColab.mecanographicNumber}::${dateStr}::${this.normalizeIpaTaskDesc(desc)}`;
+      additionalTaskMetaByKey.set(key, {
+        mecanographicNumber: targetColab.mecanographicNumber,
+        date: dateStr,
+        description: desc,
+        ipaPoints: customIpa,
+      });
+    }
+
+    // Índice auxiliar de linhas de todas as importações (para cruzar tipo/fonte e atribuir alterações de Admin quando únicas)
+    const importRowsByDateAndDesc = new Map<
+      string,
+      Array<{
+        mecanographicNumber: string;
+        taskType: DailyTask['type'];
+        source: DailyTask['source'];
+      }>
+    >();
+    for (const imp of this.store.imports || []) {
+      for (const row of imp.rows || []) {
+        if (!row.isMatched || !row.mecanographicNumber || !row.date || row.date < OFFICIAL_LAUNCH_DATE) {
+          continue;
+        }
+        const normDesc = this.normalizeIpaTaskDesc(row.description || '');
+        if (!normDesc) continue;
+        const idxKey = `${row.date}::${normDesc}`;
+        const list = importRowsByDateAndDesc.get(idxKey) || [];
+        if (!list.some(item => item.mecanographicNumber === row.mecanographicNumber)) {
+          list.push({
+            mecanographicNumber: row.mecanographicNumber,
+            taskType: row.taskType || (imp.sourceType === 'PTD' ? 'PRINCIPAL' : 'SECUNDARIA'),
+            source: imp.sourceType,
+          });
+        }
+        importRowsByDateAndDesc.set(idxKey, list);
+      }
+    }
+
+    // Passo 1: Construir índice de respostas a partir das auditorias (ASSINALAR_TAREFA — inclui multi-linha)
     const auditAnswersByKey = new Map<
       string,
       {
@@ -804,31 +978,87 @@ class StorageManager {
       }
     >();
 
-    const chronoAudits = [...(this.store.audits || [])].sort((a, b) =>
-      (a.timestamp || '').localeCompare(b.timestamp || '')
-    );
+    let auditTaskEventsFound = 0;
+
     for (const entry of chronoAudits) {
       if (entry.action !== 'ASSINALAR_TAREFA' || !entry.details || !entry.timestamp) continue;
-      const colab = this.getCollaboratorByNumber(entry.authorNumber);
-      if (!colab || colab.role !== 'COLABORADOR') continue;
-      const m = entry.details.match(/^Tarefa "(.+)" alterada para (FEITA|NAO_FEITA|POR_ASSINALAR)$/);
-      if (!m) continue;
-      const desc = m[1].trim();
-      const status = m[2] as TaskStatus;
       const tsDate = new Date(entry.timestamp);
       if (Number.isNaN(tsDate.getTime())) continue;
-      const lisbon = getLisbonDateTimeParts(tsDate);
-      const taskDate = lisbon.hour < 2 ? shiftDateIso(lisbon.dateStr, -1) : lisbon.dateStr;
-      if (taskDate < OFFICIAL_LAUNCH_DATE) continue;
 
-      const key = `${colab.mecanographicNumber}::${taskDate}::${this.normalizeIpaTaskDesc(desc)}`;
+      let desc = '';
+      let status: TaskStatus | null = null;
+      let targetColab: Collaborator | undefined;
+      let taskDate = '';
+
+      // Formato enriquecido: Tarefa "DESC" (NOME · NUM · YYYY-MM-DD) alterada para STATUS
+      const enrichedMatch = entry.details.match(
+        /^Tarefa "([\s\S]+)" \((.+?) · ([^\s·]+) · (\d{4}-\d{2}-\d{2})\) alterada para (FEITA|NAO_FEITA|POR_ASSINALAR)\s*$/
+      );
+      if (enrichedMatch) {
+        desc = enrichedMatch[1].trim();
+        targetColab = this.resolveCollaboratorForAudit(enrichedMatch[3], enrichedMatch[2]);
+        taskDate = enrichedMatch[4];
+        status = enrichedMatch[5] as TaskStatus;
+      } else {
+        // Formato clássico (inclui descrições com quebras de linha \n)
+        const legacyMatch = entry.details.match(
+          /^Tarefa "([\s\S]+)" alterada para (FEITA|NAO_FEITA|POR_ASSINALAR)\s*$/
+        );
+        if (!legacyMatch) continue;
+        desc = legacyMatch[1].trim();
+        status = legacyMatch[2] as TaskStatus;
+
+        const lisbon = getLisbonDateTimeParts(tsDate);
+        taskDate = lisbon.hour < 2 ? shiftDateIso(lisbon.dateStr, -1) : lisbon.dateStr;
+
+        const actor = this.resolveCollaboratorForAudit(entry.authorNumber, entry.authorName);
+        if (actor && actor.role === 'COLABORADOR') {
+          targetColab = actor;
+        } else {
+          // Se foi o Administrador/Admin2 a assinalar no formato clássico, procurar até 7 dias atrás por uma correspondência única
+          const normDesc = this.normalizeIpaTaskDesc(desc);
+          for (let offset = 0; offset >= -7; offset--) {
+            const dCheck = offset === 0 ? taskDate : shiftDateIso(taskDate, offset);
+            if (dCheck < OFFICIAL_LAUNCH_DATE) break;
+            const candidateNumbers = new Set<string>();
+            for (const row of importRowsByDateAndDesc.get(`${dCheck}::${normDesc}`) || []) {
+              candidateNumbers.add(row.mecanographicNumber);
+            }
+            for (const t of this.store.tasks || []) {
+              if (t.date === dCheck && this.normalizeIpaTaskDesc(t.description) === normDesc) {
+                candidateNumbers.add(t.mecanographicNumber);
+              }
+            }
+            for (const addMeta of additionalTaskMetaByKey.values()) {
+              if (addMeta.date === dCheck && this.normalizeIpaTaskDesc(addMeta.description) === normDesc) {
+                candidateNumbers.add(addMeta.mecanographicNumber);
+              }
+            }
+            if (candidateNumbers.size === 1) {
+              const onlyNum = Array.from(candidateNumbers)[0];
+              const found = this.resolveCollaboratorForAudit(onlyNum);
+              if (found && found.role === 'COLABORADOR') {
+                targetColab = found;
+                taskDate = dCheck;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (!targetColab || targetColab.role !== 'COLABORADOR' || !status || !desc) continue;
+      if (!taskDate || taskDate < OFFICIAL_LAUNCH_DATE) continue;
+
+      auditTaskEventsFound += 1;
+      const key = `${targetColab.mecanographicNumber}::${taskDate}::${this.normalizeIpaTaskDesc(desc)}`;
       auditAnswersByKey.set(key, {
-        mecanographicNumber: colab.mecanographicNumber,
+        mecanographicNumber: targetColab.mecanographicNumber,
         date: taskDate,
         description: desc,
         status,
         timestamp: entry.timestamp,
-        authorName: colab.name,
+        authorName: targetColab.name,
       });
     }
 
@@ -858,7 +1088,7 @@ class StorageManager {
 
         // Nenhuma tarefa encontrada para uma importação PUBLICADA nesta data -> recuperar!
         for (const row of dateRows) {
-          const colab = this.getCollaboratorByNumber(row.mecanographicNumber!);
+          const colab = this.resolveCollaboratorForAudit(row.mecanographicNumber);
           if (!colab || colab.role !== 'COLABORADOR') continue;
           const descClean = row.description.trim();
           const slug = this.normalizeIpaTaskDesc(descClean)
@@ -914,22 +1144,22 @@ class StorageManager {
       }
     }
 
-    // Passo 3: Reconstruir snapshots IPA em falta a partir de auditorias locais ASSINALAR_TAREFA
+    // Passo 3: Reconstruir e/ou atualizar snapshots IPA e tarefas vivas a partir de todas as auditorias ASSINALAR_TAREFA
     for (const audited of auditAnswersByKey.values()) {
       const normDesc = this.normalizeIpaTaskDesc(audited.description);
       const prevDate = shiftDateIso(audited.date, -1);
 
       const liveMatch = (this.store.tasks || []).find(
         t =>
-          t.mecanographicNumber === audited.mecanographicNumber &&
+          String(t.mecanographicNumber || '').trim() === audited.mecanographicNumber &&
           (t.date === audited.date || t.date === prevDate) &&
           this.normalizeIpaTaskDesc(t.description) === normDesc
       );
       if (liveMatch) {
         if (
           liveMatch.status === 'POR_ASSINALAR' &&
-          !liveMatch.answeredAt &&
-          audited.status !== 'POR_ASSINALAR'
+          audited.status !== 'POR_ASSINALAR' &&
+          (!liveMatch.answeredAt || audited.timestamp > liveMatch.answeredAt)
         ) {
           liveMatch.status = audited.status;
           liveMatch.answeredAt = audited.timestamp;
@@ -942,15 +1172,50 @@ class StorageManager {
         continue;
       }
 
+      // Verificar se já existe snapshot para essa tarefa (atualizando-o caso esteja preso em POR_ASSINALAR!)
       const existingSnap = (this.store.ipaDaySnapshots || []).find(
         s =>
-          s.mecanographicNumber === audited.mecanographicNumber &&
+          String(s.mecanographicNumber || '').trim() === audited.mecanographicNumber &&
           (s.date === audited.date || s.date === prevDate) &&
           s.tasks.some(st => this.normalizeIpaTaskDesc(st.description) === normDesc)
       );
-      if (existingSnap) continue;
+      if (existingSnap) {
+        const matchedTask = existingSnap.tasks.find(
+          st => this.normalizeIpaTaskDesc(st.description) === normDesc
+        );
+        if (
+          matchedTask &&
+          matchedTask.status === 'POR_ASSINALAR' &&
+          audited.status !== 'POR_ASSINALAR' &&
+          (!matchedTask.answeredAt || audited.timestamp > matchedTask.answeredAt)
+        ) {
+          matchedTask.status = audited.status;
+          matchedTask.answeredAt = audited.timestamp;
+          matchedTask.updatedAt = audited.timestamp;
+          existingSnap.updatedAt = new Date().toISOString();
+          changedSnapshotsMap.set(existingSnap.id, existingSnap);
+        }
+        continue;
+      }
 
-      const inferred = this.inferTaskTypeAndSourceFromDesc(audited.description);
+      // Inferir tipo, fonte e pontos IPA personalizados a partir de tarefas adicionais / importações / regras IPA
+      const addMeta =
+        additionalTaskMetaByKey.get(`${audited.mecanographicNumber}::${audited.date}::${normDesc}`) ||
+        additionalTaskMetaByKey.get(`${audited.mecanographicNumber}::${prevDate}::${normDesc}`);
+      const impRowMatch =
+        (importRowsByDateAndDesc.get(`${audited.date}::${normDesc}`) || []).find(
+          r => r.mecanographicNumber === audited.mecanographicNumber
+        ) ||
+        (importRowsByDateAndDesc.get(`${prevDate}::${normDesc}`) || []).find(
+          r => r.mecanographicNumber === audited.mecanographicNumber
+        );
+
+      const inferred = addMeta
+        ? { type: 'ADICIONAL' as const, source: 'ADMINISTRADOR' as const }
+        : impRowMatch
+        ? { type: impRowMatch.taskType, source: impRowMatch.source }
+        : this.inferTaskTypeAndSourceFromDesc(audited.description);
+
       const slug = normDesc
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-+|-+$/g, '')
@@ -962,6 +1227,7 @@ class StorageManager {
           type: inferred.type,
           source: inferred.source,
           status: audited.status,
+          ipaPoints: addMeta?.ipaPoints,
           answeredAt: audited.timestamp,
           updatedAt: audited.timestamp,
         },
@@ -976,8 +1242,109 @@ class StorageManager {
     }
 
     return {
+      auditsScanned: chronoAudits.length,
+      auditTaskEventsFound,
       recoveredTasks,
       changedSnapshots: Array.from(changedSnapshotsMap.values()),
+    };
+  }
+
+  /**
+   * Recuperação completa do histórico IPA sob demanda (usada no botão "Recuperar IPA do Histórico"
+   * em Histórico Operacional Detalhado). Combina auditoria local + coleção 'audits' do Firestore +
+   * tarefas assinaladas + histórico de tarefas + escalas publicadas.
+   */
+  public async recoverIpaFromDetailedHistory(author?: Collaborator): Promise<{
+    success: boolean;
+    year: string;
+    auditsScanned: number;
+    firestoreAuditsLoaded: number;
+    auditTaskEventsFound: number;
+    recoveredTasksCount: number;
+    updatedSnapshotsCount: number;
+    affectedCollaborators: Array<{
+      mecanographicNumber: string;
+      name: string;
+      previousPoints: number;
+      newPoints: number;
+      deltaPoints: number;
+    }>;
+  }> {
+    const year = String(getLisbonDateTimeParts().year);
+    const eligibleColabs = (this.store.collaborators || []).filter(c => c.role === 'COLABORADOR');
+    const beforeScores = new Map<string, number>();
+    for (const c of eligibleColabs) {
+      beforeScores.set(
+        c.mecanographicNumber,
+        this.getCollaboratorAnnualScore(c.mecanographicNumber, year).totalPoints
+      );
+    }
+
+    const firestoreAudits = await loadAuditsFromFirestore();
+    this.mergeExtraAuditsIntoStore(firestoreAudits);
+
+    const recovery = this.recoverMissingTasksAndIpaHistory(firestoreAudits);
+    this.store.ipaHistoryRecoveryVersion = IPA_HISTORY_RECOVERY_VERSION;
+
+    const affectedCollaborators: Array<{
+      mecanographicNumber: string;
+      name: string;
+      previousPoints: number;
+      newPoints: number;
+      deltaPoints: number;
+    }> = [];
+
+    for (const c of eligibleColabs) {
+      const prev = beforeScores.get(c.mecanographicNumber) ?? 0;
+      const next = this.getCollaboratorAnnualScore(c.mecanographicNumber, year).totalPoints;
+      const delta = roundIpaMultiplied(next - prev);
+      if (delta !== 0) {
+        affectedCollaborators.push({
+          mecanographicNumber: c.mecanographicNumber,
+          name: c.name,
+          previousPoints: prev,
+          newPoints: next,
+          deltaPoints: delta,
+        });
+      }
+    }
+
+    if (author) {
+      this.logAudit(
+        author.mecanographicNumber,
+        author.name,
+        'RECUPERAR_IPA_HISTORICO',
+        'IPA',
+        `Recuperação IPA executada (${recovery.auditsScanned} auditorias analisadas, ${recovery.auditTaskEventsFound} marcações de tarefa, ${recovery.changedSnapshots.length} dias IPA atualizados, ${affectedCollaborators.length} colaborador(es) atualizado(s)).`
+      );
+    }
+
+    this.saveDirect();
+
+    await this.waitBrieflyForFirestore(
+      Promise.all([
+        recovery.changedSnapshots.length > 0
+          ? this.persistBatchToFirestore(
+              'statistics',
+              recovery.changedSnapshots.map(s => ({ ...s, docType: 'IPA_DAY_SNAPSHOT' }))
+            )
+          : Promise.resolve(),
+        recovery.recoveredTasks.length > 0
+          ? this.persistBatchToFirestore('tasks', recovery.recoveredTasks)
+          : Promise.resolve(),
+      ]),
+      25_000
+    );
+
+    return {
+      success: true,
+      year,
+      auditsScanned: recovery.auditsScanned,
+      firestoreAuditsLoaded: firestoreAudits.length,
+      auditTaskEventsFound: recovery.auditTaskEventsFound,
+      recoveredTasksCount: recovery.recoveredTasks.length,
+      updatedSnapshotsCount: recovery.changedSnapshots.length,
+      affectedCollaborators,
     };
   }
 
@@ -1738,8 +2105,16 @@ class StorageManager {
           changed = true;
         }
 
-        // Recuperar automaticamente tarefas perdidas de importações publicadas, auditorias e fazer backfill do histórico IPA
-        const recovery = this.recoverMissingTasksAndIpaHistory();
+        // Recuperar automaticamente tarefas perdidas de importações publicadas, auditorias (locais + Firestore) e fazer backfill do histórico IPA
+        let extraFirestoreAudits: AuditLog[] = [];
+        if (this.store.ipaHistoryRecoveryVersion !== IPA_HISTORY_RECOVERY_VERSION) {
+          extraFirestoreAudits = await loadAuditsFromFirestore();
+          const mergedCount = this.mergeExtraAuditsIntoStore(extraFirestoreAudits);
+          if (mergedCount > 0) changed = true;
+          this.store.ipaHistoryRecoveryVersion = IPA_HISTORY_RECOVERY_VERSION;
+          changed = true;
+        }
+        const recovery = this.recoverMissingTasksAndIpaHistory(extraFirestoreAudits);
         if (recovery.recoveredTasks.length > 0) {
           for (const rt of recovery.recoveredTasks) {
             if (!deltaTasksToPush.some(t => t.id === rt.id)) {
@@ -1756,6 +2131,9 @@ class StorageManager {
             deltaIpaSnapshotsToPush.set(snap.id, snap);
           }
           changed = true;
+          console.log(
+            `[IPA Recovery] Atualizados ${recovery.changedSnapshots.length} registo(s) diários IPA a partir do Histórico Operacional Detalhado (${recovery.auditTaskEventsFound} marcações analisadas).`
+          );
         }
         // Enviar também snapshots locais ainda não presentes no Firestore
         const remoteSnapIds = new Set((remote.ipaDaySnapshots || []).map(s => s.id));
@@ -1899,8 +2277,8 @@ class StorageManager {
       details,
     };
     this.store.audits.unshift(entry);
-    if (this.store.audits.length > 500) {
-      this.store.audits.length = 500;
+    if (this.store.audits.length > 1500) {
+      this.store.audits.length = 1500;
     }
     this.save();
   }
@@ -2781,7 +3159,13 @@ class StorageManager {
       forceIfSnapshotExists: true,
     });
 
-    this.logAudit(user.mecanographicNumber, user.name, 'ASSINALAR_TAREFA', 'Tarefa', `Tarefa "${task.description}" alterada para ${status}`);
+    this.logAudit(
+      user.mecanographicNumber,
+      user.name,
+      'ASSINALAR_TAREFA',
+      'Tarefa',
+      `Tarefa "${task.description}" (${task.collaboratorName} · ${task.mecanographicNumber} · ${task.date}) alterada para ${status}`
+    );
     const syncOps: Promise<any>[] = [this.persistToFirestore('tasks', task.id, task)];
     if (updatedIpaSnap) {
       syncOps.push(
@@ -4140,9 +4524,46 @@ class StorageManager {
 
   public getHistoricalRecords() {
     const fbInfo = getFirebaseConfigInfo();
+    const liveAnswered = this.store.tasks.filter(
+      t => t.status !== 'POR_ASSINALAR' || (t.history && t.history.length > 0)
+    );
+    const seenKeys = new Set<string>(
+      liveAnswered.map(
+        t => `${t.mecanographicNumber}::${t.date}::${this.normalizeIpaTaskDesc(t.description)}`
+      )
+    );
+    const archivedAnswered: DailyTask[] = [];
+    for (const snap of this.store.ipaDaySnapshots || []) {
+      const colab = this.getCollaboratorByNumber(snap.mecanographicNumber);
+      for (const st of snap.tasks || []) {
+        if (st.status === 'POR_ASSINALAR') continue;
+        const key = `${snap.mecanographicNumber}::${snap.date}::${this.normalizeIpaTaskDesc(st.description)}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        archivedAnswered.push({
+          id: st.taskId,
+          collaboratorId: colab?.id || `colab-${snap.mecanographicNumber}`,
+          mecanographicNumber: snap.mecanographicNumber,
+          collaboratorName: colab?.name || snap.mecanographicNumber,
+          date: snap.date,
+          description: st.description,
+          type: st.type,
+          source: st.source,
+          ipaPoints: st.ipaPoints,
+          status: st.status,
+          answeredAt: st.answeredAt,
+          updatedAt: st.updatedAt,
+          history: [],
+        });
+      }
+    }
+    const tasksAnswered = [...liveAnswered, ...archivedAnswered].sort((a, b) =>
+      (b.answeredAt || b.date || '').localeCompare(a.answeredAt || a.date || '')
+    );
+
     return {
       audits: this.store.audits,
-      tasksAnswered: this.store.tasks.filter(t => t.status !== 'POR_ASSINALAR' || (t.history && t.history.length > 0)),
+      tasksAnswered,
       stocksHistory: this.store.stocks,
       totalRegisteredArticles: this.store.articles.length,
       totalRegisteredTasks: this.store.tasks.length,
@@ -4796,12 +5217,13 @@ class StorageManager {
     mecanographicNumber: string,
     year: string
   ): Array<{ date: string; task: IpaTaskSnapshot }> {
+    const normalizedNum = String(mecanographicNumber || '').trim();
     const yearPrefix = `${year}-`;
     const byDate = new Map<string, IpaTaskSnapshot[]>();
 
     // 1. Carregar histórico IPA desacoplado (permanece intacto mesmo que escalas antigas sejam apagadas)
     for (const snap of this.store.ipaDaySnapshots || []) {
-      if (snap.mecanographicNumber !== mecanographicNumber) continue;
+      if (String(snap.mecanographicNumber || '').trim() !== normalizedNum) continue;
       if (!snap.date.startsWith(yearPrefix) || snap.date < OFFICIAL_LAUNCH_DATE) continue;
       const list = byDate.get(snap.date) || [];
       for (const st of snap.tasks || []) {
@@ -4822,7 +5244,7 @@ class StorageManager {
 
     // 2. Sobrepor tarefas ativas (garante cálculo em tempo real e correções administrativas sem duplicações)
     for (const t of this.store.tasks || []) {
-      if (t.mecanographicNumber !== mecanographicNumber) continue;
+      if (String(t.mecanographicNumber || '').trim() !== normalizedNum) continue;
       if (!t.date.startsWith(yearPrefix) || t.date < OFFICIAL_LAUNCH_DATE) continue;
       const incoming = this.toIpaTaskSnapshot(t);
       const list = byDate.get(t.date) || [];

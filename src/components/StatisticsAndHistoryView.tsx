@@ -10,6 +10,7 @@ import {
   History,
   CheckCircle2,
   Search,
+  RotateCcw,
 } from 'lucide-react';
 
 export const StatisticsAndHistoryView: React.FC = () => {
@@ -31,6 +32,24 @@ export const StatisticsAndHistoryView: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<{ success: boolean; msg: string } | null>(null);
+  const [isRecoveringIpa, setIsRecoveringIpa] = useState(false);
+  const [ipaRecoveryResult, setIpaRecoveryResult] = useState<{
+    success: boolean;
+    error?: string;
+    year?: string;
+    auditsScanned?: number;
+    firestoreAuditsLoaded?: number;
+    auditTaskEventsFound?: number;
+    recoveredTasksCount?: number;
+    updatedSnapshotsCount?: number;
+    affectedCollaborators?: Array<{
+      mecanographicNumber: string;
+      name: string;
+      previousPoints: number;
+      newPoints: number;
+      deltaPoints: number;
+    }>;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Filtro do histórico
@@ -75,6 +94,23 @@ export const StatisticsAndHistoryView: React.FC = () => {
       setSyncFeedback({ success: false, msg: err.message || 'Erro ao sincronizar com Firestore.' });
     } finally {
       setIsSyncing(false);
+    }
+  };
+
+  const handleRecoverIpaFromHistory = async () => {
+    setIsRecoveringIpa(true);
+    setIpaRecoveryResult(null);
+    try {
+      const res = await api.recoverIpaFromHistory();
+      setIpaRecoveryResult(res);
+      await loadData();
+    } catch (err: any) {
+      setIpaRecoveryResult({
+        success: false,
+        error: err.message || 'Erro ao recuperar pontos IPA a partir do histórico.',
+      });
+    } finally {
+      setIsRecoveringIpa(false);
     }
   };
 
@@ -341,6 +377,16 @@ export const StatisticsAndHistoryView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleRecoverIpaFromHistory}
+              disabled={isRecoveringIpa}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-tint hover:bg-amber-brand/20 text-amber-ink border border-amber-border rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+              title="Reconstruir os pontos IPA dos colaboradores a partir da auditoria e tarefas assinaladas no Histórico Operacional Detalhado"
+            >
+              <RotateCcw className={`w-3.5 h-3.5 ${isRecoveringIpa ? 'animate-spin' : ''}`} />
+              <span>{isRecoveringIpa ? 'A recuperar IPA...' : 'Recuperar IPA do Histórico'}</span>
+            </button>
+
             <div className="inline-flex rounded-xl border border-line p-0.5 bg-surface-container text-xs font-bold">
               <button
                 onClick={() => setHistoryTab('tasks')}
@@ -386,6 +432,67 @@ export const StatisticsAndHistoryView: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {ipaRecoveryResult && (
+          <div
+            className={`p-3.5 rounded-xl border text-xs space-y-2 ${
+              ipaRecoveryResult.success
+                ? 'bg-success-tint border-success-border text-success-ink'
+                : 'bg-danger-tint border-danger-border text-danger-ink'
+            }`}
+          >
+            {!ipaRecoveryResult.success ? (
+              <div className="flex items-center gap-2 font-medium">
+                <AlertTriangle className="w-4 h-4 text-danger shrink-0" />
+                <span>{ipaRecoveryResult.error || 'Falha na recuperação dos pontos IPA.'}</span>
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-bold">
+                    <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
+                    <span>
+                      Recuperação IPA concluída ({ipaRecoveryResult.auditsScanned || 0} registos de auditoria analisados,{' '}
+                      {ipaRecoveryResult.auditTaskEventsFound || 0} marcações de tarefas encontradas,{' '}
+                      {ipaRecoveryResult.updatedSnapshotsCount || 0} dias IPA atualizados).
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => setIpaRecoveryResult(null)}
+                    className="text-[11px] font-bold underline cursor-pointer opacity-80 hover:opacity-100"
+                  >
+                    Fechar
+                  </button>
+                </div>
+
+                {ipaRecoveryResult.affectedCollaborators && ipaRecoveryResult.affectedCollaborators.length > 0 ? (
+                  <div className="pt-2 border-t border-success-border/50 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {ipaRecoveryResult.affectedCollaborators.map(c => (
+                      <div
+                        key={c.mecanographicNumber}
+                        className="flex items-center justify-between gap-2 bg-surface-card/70 px-2.5 py-1.5 rounded-lg border border-success-border/40 text-on-surface"
+                      >
+                        <span className="font-semibold truncate">
+                          {c.name} <span className="font-mono text-[10px] text-on-surface-muted">({c.mecanographicNumber})</span>
+                        </span>
+                        <span className="font-mono font-bold whitespace-nowrap">
+                          {c.previousPoints.toFixed(1)} → {c.newPoints.toFixed(1)}{' '}
+                          <span className={c.deltaPoints >= 0 ? 'text-success-ink' : 'text-danger-ink'}>
+                            ({c.deltaPoints >= 0 ? '+' : ''}{c.deltaPoints.toFixed(1)})
+                          </span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-[11px] opacity-90">
+                    Todos os registos encontrados no histórico já estavam contabilizados nas pontuações IPA atuais.
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
 
         {/* Conteúdo da aba selecionada */}
         {historyTab === 'tasks' && (

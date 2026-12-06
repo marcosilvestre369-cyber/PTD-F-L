@@ -707,3 +707,36 @@ export async function loadAllFromFirestore(): Promise<{
   }
 }
 
+/**
+ * Carrega os registos da coleção 'audits' no Firestore sob demanda (usado na recuperação do histórico IPA).
+ */
+export async function loadAuditsFromFirestore(): Promise<AuditLog[]> {
+  if (isFirestoreInQuotaBackoff()) return [];
+  const firestore = initFirebase();
+  if (!firestore) return [];
+
+  try {
+    const snap = await withTimeout(
+      getDocs(collection(firestore, 'audits')),
+      FIRESTORE_HYDRATE_TIMEOUT_MS,
+      'loadAuditsFromFirestore',
+      null
+    );
+    if (!snap) return [];
+
+    const audits: AuditLog[] = [];
+    snap.forEach(d => {
+      const data = d.data() as AuditLog;
+      if (data && data.action && data.timestamp) {
+        audits.push({ ...data, id: data.id || d.id });
+      }
+    });
+    console.log(`[Firebase] Carregados ${audits.length} registos de auditoria do Firestore para recuperação IPA.`);
+    return audits;
+  } catch (err) {
+    noteFirestoreError('loadAuditsFromFirestore', err);
+    return [];
+  }
+}
+
+

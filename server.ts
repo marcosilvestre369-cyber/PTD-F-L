@@ -746,6 +746,11 @@ app.post('/api/database/sync', authenticateToken, requireRole(['ADMIN']), limite
   return res.json(result);
 }, { timeoutMs: HEAVY_TASK_TIMEOUT_MS, label: 'database:sync' }));
 
+app.post('/api/ipa/recover-from-history', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
+  const result = await storage.recoverIpaFromDetailedHistory(req.user!);
+  return res.json(result);
+}, { timeoutMs: HEAVY_TASK_TIMEOUT_MS, label: 'ipa:recover-from-history' }));
+
 // 11. PDE (Pedidos de Qualidade de Artigos)
 app.get('/api/pdes', authenticateToken, limited((req, res) => {
   const { status, articleQuery, date, myOnly } = req.query as {

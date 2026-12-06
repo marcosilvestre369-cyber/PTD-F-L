@@ -559,6 +559,28 @@ export const api = {
     });
   },
 
+  async recoverIpaFromHistory(): Promise<{
+    success: boolean;
+    year: string;
+    auditsScanned: number;
+    firestoreAuditsLoaded: number;
+    auditTaskEventsFound: number;
+    recoveredTasksCount: number;
+    updatedSnapshotsCount: number;
+    affectedCollaborators: Array<{
+      mecanographicNumber: string;
+      name: string;
+      previousPoints: number;
+      newPoints: number;
+      deltaPoints: number;
+    }>;
+  }> {
+    return this.request('/api/ipa/recover-from-history', {
+      method: 'POST',
+      timeoutMs: HEAVY_TIMEOUT_MS,
+    });
+  },
+
   // ---------------- PDE (Pedidos de Qualidade) ----------------
   async getPdes(
     params?: { status?: string; articleQuery?: string; date?: string; myOnly?: boolean },
