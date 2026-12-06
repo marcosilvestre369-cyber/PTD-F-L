@@ -28,6 +28,8 @@ import type {
   ImportRecord,
   DailySalesEntry,
   SalesPopupAck,
+  IpaDaySnapshot,
+  IpaManualAdjustment,
 } from '../src/types/index.ts';
 
 export interface DailyStatistic {
@@ -345,7 +347,8 @@ export async function deleteDocumentsBatch(collectionName: string, ids: string[]
 export async function deleteDocumentsByField(
   collectionName: string,
   fieldName: string,
-  value: string
+  value: string,
+  excludeIds?: Set<string>
 ): Promise<boolean> {
   if (!value) return true;
   if (isFirestoreInQuotaBackoff()) return false;
@@ -364,7 +367,12 @@ export async function deleteDocumentsByField(
     if (snap.empty) return true;
 
     const docIds: string[] = [];
-    snap.forEach(d => docIds.push(d.id));
+    snap.forEach(d => {
+      if (!excludeIds || !excludeIds.has(d.id)) {
+        docIds.push(d.id);
+      }
+    });
+    if (docIds.length === 0) return true;
     return await deleteDocumentsBatch(collectionName, docIds);
   } catch (err) {
     noteFirestoreError(`deleteDocumentsByField(${collectionName}.${fieldName})`, err);
@@ -388,6 +396,8 @@ export async function syncAllToFirestore(
     imports?: ImportRecord[];
     salesEntries?: DailySalesEntry[];
     salesPopupAcks?: SalesPopupAck[];
+    ipaDaySnapshots?: IpaDaySnapshot[];
+    ipaAdjustments?: IpaManualAdjustment[];
   },
   options?: { includeArticles?: boolean }
 ): Promise<boolean> {
@@ -396,9 +406,11 @@ export async function syncAllToFirestore(
 
   try {
     // Executar cada coleção sequencialmente para evitar picos de tarefas simultâneas no processo Node.js
-    const salesDocs: Array<{ id: string } & Record<string, any>> = [
+    const statisticsDocs: Array<{ id: string } & Record<string, any>> = [
       ...(data.salesEntries || []).map(e => ({ ...e, docType: 'SALES_ENTRY' })),
       ...(data.salesPopupAcks || []).map(a => ({ ...a, docType: 'SALES_POPUP_ACK' })),
+      ...(data.ipaDaySnapshots || []).map(s => ({ ...s, docType: 'IPA_DAY_SNAPSHOT' })),
+      ...(data.ipaAdjustments || []).map(a => ({ ...a, docType: 'IPA_ADJUSTMENT' })),
     ];
 
     const collectionsToSync: Array<[string, Array<{ id: string } & Record<string, any>>]> = [
@@ -409,7 +421,7 @@ export async function syncAllToFirestore(
       ['pdes', data.pdes || []],
       ['notifications', data.notifications || []],
       ['imports', data.imports || []],
-      ['statistics', salesDocs],
+      ['statistics', statisticsDocs],
     ];
 
     if (options?.includeArticles !== false) {
@@ -534,6 +546,8 @@ export async function loadAllFromFirestore(): Promise<{
   audits?: AuditLog[];
   salesEntries?: DailySalesEntry[];
   salesPopupAcks?: SalesPopupAck[];
+  ipaDaySnapshots?: IpaDaySnapshot[];
+  ipaAdjustments?: IpaManualAdjustment[];
 } | null> {
   const firestore = initFirebase();
   if (!firestore) return null;
@@ -637,6 +651,8 @@ export async function loadAllFromFirestore(): Promise<{
 
     const salesEntries: DailySalesEntry[] = [];
     const salesPopupAcks: SalesPopupAck[] = [];
+    const ipaDaySnapshots: IpaDaySnapshot[] = [];
+    const ipaAdjustments: IpaManualAdjustment[] = [];
     statisticsSnap.forEach(d => {
       const data = d.data() as any;
       if (!data || !data.id) return;
@@ -648,11 +664,27 @@ export async function loadAllFromFirestore(): Promise<{
         if (typeof data.mecanographicNumber === 'string') {
           salesPopupAcks.push(data as SalesPopupAck);
         }
+      } else if (data.docType === 'IPA_DAY_SNAPSHOT' || String(data.id).startsWith('ipa-day-')) {
+        if (
+          typeof data.mecanographicNumber === 'string' &&
+          typeof data.date === 'string' &&
+          Array.isArray(data.tasks)
+        ) {
+          ipaDaySnapshots.push(data as IpaDaySnapshot);
+        }
+      } else if (data.docType === 'IPA_ADJUSTMENT' || String(data.id).startsWith('ipa-adj-')) {
+        if (
+          typeof data.mecanographicNumber === 'string' &&
+          typeof data.year === 'string' &&
+          typeof data.pointsDelta === 'number'
+        ) {
+          ipaAdjustments.push(data as IpaManualAdjustment);
+        }
       }
     });
 
     console.log(
-      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos, ${salesEntries.length} vendas diárias.`
+      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos, ${salesEntries.length} vendas diárias, ${ipaDaySnapshots.length} registos IPA.`
     );
 
     return {
@@ -666,6 +698,8 @@ export async function loadAllFromFirestore(): Promise<{
       imports,
       salesEntries,
       salesPopupAcks,
+      ipaDaySnapshots,
+      ipaAdjustments,
     };
   } catch (error) {
     noteFirestoreError('loadAllFromFirestore', error);

@@ -233,6 +233,29 @@ export const api = {
     });
   },
 
+  async getCollaboratorIpaAdjustment(id: string, year?: string) {
+    const query = year ? `?year=${encodeURIComponent(year)}` : '';
+    return this.request<{
+      year: string;
+      adjustment: { pointsDelta: number; note?: string } | null;
+      currentScore: { totalPoints: number; rawTotalPoints?: number; adjustmentPoints?: number };
+    }>(`/api/collaborators/${id}/ipa-adjustment${query}`);
+  },
+
+  async setCollaboratorIpaAdjustment(
+    id: string,
+    payload: { year: string; pointsDelta: number; note?: string }
+  ) {
+    return this.request<{
+      success: boolean;
+      adjustment: { pointsDelta: number; note?: string } | null;
+      currentScore: { totalPoints: number; rawTotalPoints?: number; adjustmentPoints?: number } | null;
+    }>(`/api/collaborators/${id}/ipa-adjustment`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
   async deactivateCollaborator(id: string) {
     return this.request<{ success: boolean; message: string }>(`/api/collaborators/${id}/deactivate`, {
       method: 'PATCH',

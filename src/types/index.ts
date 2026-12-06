@@ -222,7 +222,39 @@ export interface CollaboratorAnnualScore {
   pdeNetPoints: number;
   ipaLevel?: number;
   rawTotalPoints?: number;
+  adjustmentPoints?: number;
   totalPoints: number;
+}
+
+export interface IpaTaskSnapshot {
+  taskId: string;
+  description: string;
+  type: TaskType;
+  source: TaskSource;
+  status: TaskStatus;
+  ipaPoints?: TaskIpaPoints;
+  answeredAt?: string;
+  updatedAt?: string;
+}
+
+export interface IpaDaySnapshot {
+  id: string; // ipa-day-{mecanographicNumber}-{date}
+  docType?: 'IPA_DAY_SNAPSHOT';
+  mecanographicNumber: string;
+  date: string; // YYYY-MM-DD
+  tasks: IpaTaskSnapshot[];
+  updatedAt: string;
+}
+
+export interface IpaManualAdjustment {
+  id: string; // ipa-adj-{mecanographicNumber}-{year}
+  docType?: 'IPA_ADJUSTMENT';
+  mecanographicNumber: string;
+  year: string; // YYYY
+  pointsDelta: number; // Ajuste direto na pontuação IPA final
+  note?: string;
+  updatedAt: string;
+  updatedByName?: string;
 }
 
 export interface WorkingCollaboratorDailyProgress {

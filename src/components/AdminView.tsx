@@ -177,6 +177,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
     role: Role;
     status: 'ATIVO' | 'DESATIVADO';
     ipaLevel: number;
+    ipaAdjustmentYear: string;
+    ipaAdjustmentInput: string;
+    initialIpaAdjustment: number;
+    ipaAdjustmentNote: string;
+    currentIpaTotal: number | null;
   } | null>(null);
   const [editColabLoading, setEditColabLoading] = useState(false);
   const [editColabError, setEditColabError] = useState<string | null>(null);
@@ -374,6 +379,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
 
   const handleOpenEditColab = (c: Collaborator) => {
     setEditColabError(null);
+    const currentYear = String(new Date().getFullYear());
     setEditingColab({
       id: c.id,
       mecanographicNumber: c.mecanographicNumber,
@@ -381,7 +387,35 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
       role: c.role,
       status: c.status === 'DESATIVADO' ? 'DESATIVADO' : 'ATIVO',
       ipaLevel: typeof c.ipaLevel === 'number' && Number.isFinite(c.ipaLevel) ? c.ipaLevel : 0.01,
+      ipaAdjustmentYear: currentYear,
+      ipaAdjustmentInput: '0',
+      initialIpaAdjustment: 0,
+      ipaAdjustmentNote: '',
+      currentIpaTotal: null,
     });
+    if (c.role === 'COLABORADOR') {
+      api
+        .getCollaboratorIpaAdjustment(c.id, currentYear)
+        .then(res => {
+          const delta = res.adjustment?.pointsDelta ?? 0;
+          setEditingColab(prev =>
+            prev && prev.id === c.id
+              ? {
+                  ...prev,
+                  ipaAdjustmentYear: res.year || currentYear,
+                  ipaAdjustmentInput: delta === 0 ? '0' : String(delta).replace('.', ','),
+                  initialIpaAdjustment: delta,
+                  ipaAdjustmentNote: res.adjustment?.note || '',
+                  currentIpaTotal:
+                    typeof res.currentScore?.totalPoints === 'number'
+                      ? res.currentScore.totalPoints
+                      : null,
+                }
+              : prev
+          );
+        })
+        .catch(() => {});
+    }
   };
 
   const handleSaveEditColab = async (e: React.FormEvent) => {
@@ -400,6 +434,23 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
         status: editingColab.status,
         ipaLevel: editingColab.role === 'COLABORADOR' ? editingColab.ipaLevel : undefined,
       });
+
+      if (editingColab.role === 'COLABORADOR') {
+        const rawAdj = editingColab.ipaAdjustmentInput.trim().replace(',', '.');
+        const parsedAdj = rawAdj === '' ? 0 : Number(rawAdj);
+        if (!Number.isFinite(parsedAdj) || parsedAdj < -500 || parsedAdj > 500) {
+          throw new Error('O ajuste IPA deve ser um número válido entre -500 e +500.');
+        }
+        const roundedAdj = Math.round((parsedAdj + Number.EPSILON) * 100) / 100;
+        if (roundedAdj !== editingColab.initialIpaAdjustment) {
+          await api.setCollaboratorIpaAdjustment(editingColab.id, {
+            year: editingColab.ipaAdjustmentYear,
+            pointsDelta: roundedAdj,
+            note: editingColab.ipaAdjustmentNote.trim() || undefined,
+          });
+        }
+      }
+
       setColabSuccess(`Colaborador ${updatedColab.name} (Nº ${updatedColab.mecanographicNumber}) atualizado com sucesso.`);
       setEditingColab(null);
       const updated = await api.getCollaborators();
@@ -1878,26 +1929,69 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
               </div>
 
               {editingColab.role === 'COLABORADOR' && (
-                <div>
-                  <label className="block font-bold text-on-surface-muted mb-1">
-                    Nível IPA (Fator de Multiplicação)
-                  </label>
-                  <select
-                    value={editingColab.ipaLevel}
-                    onChange={e =>
-                      setEditingColab(prev => (prev ? { ...prev, ipaLevel: Number(e.target.value) } : null))
-                    }
-                    className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono font-bold"
-                  >
-                    {IPA_LEVEL_OPTIONS.map(lvl => (
-                      <option key={lvl} value={lvl}>
-                        × {formatIpaLevel(lvl)}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="text-[11px] text-on-surface-subtle mt-1">
-                    Multiplica a pontuação IPA acumulada do colaborador (0,01 a 0,05).
-                  </p>
+                <div className="space-y-3">
+                  <div>
+                    <label className="block font-bold text-on-surface-muted mb-1">
+                      Nível IPA (Fator de Multiplicação)
+                    </label>
+                    <select
+                      value={editingColab.ipaLevel}
+                      onChange={e =>
+                        setEditingColab(prev => (prev ? { ...prev, ipaLevel: Number(e.target.value) } : null))
+                      }
+                      className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono font-bold"
+                    >
+                      {IPA_LEVEL_OPTIONS.map(lvl => (
+                        <option key={lvl} value={lvl}>
+                          × {formatIpaLevel(lvl)}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-on-surface-subtle mt-1">
+                      Multiplica a pontuação IPA acumulada do colaborador (0,01 a 0,05).
+                    </p>
+                  </div>
+
+                  <div className="p-3 bg-surface-container/60 border border-line-subtle rounded-xl space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block font-bold text-on-surface-muted">
+                        Ajuste / Recuperação IPA ({editingColab.ipaAdjustmentYear})
+                      </label>
+                      {editingColab.currentIpaTotal !== null && (
+                        <span className="text-[11px] font-mono font-bold text-primary">
+                          IPA atual: {editingColab.currentIpaTotal.toFixed(2).replace('.', ',')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={editingColab.ipaAdjustmentInput}
+                        onChange={e =>
+                          setEditingColab(prev =>
+                            prev ? { ...prev, ipaAdjustmentInput: e.target.value } : null
+                          )
+                        }
+                        placeholder="0,00"
+                        className="w-full px-3 py-2 bg-surface-card border border-line rounded-lg text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono font-bold"
+                      />
+                      <input
+                        type="text"
+                        value={editingColab.ipaAdjustmentNote}
+                        onChange={e =>
+                          setEditingColab(prev =>
+                            prev ? { ...prev, ipaAdjustmentNote: e.target.value } : null
+                          )
+                        }
+                        placeholder="Motivo (ex: Recuperação IPA)"
+                        className="w-full px-3 py-2 bg-surface-card border border-line rounded-lg text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+                      />
+                    </div>
+                    <p className="text-[11px] text-on-surface-subtle">
+                      Soma ou subtrai diretamente à pontuação IPA anual (independente de escalas apagadas).
+                    </p>
+                  </div>
                 </div>
               )}
 

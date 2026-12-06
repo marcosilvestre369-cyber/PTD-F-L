@@ -170,7 +170,9 @@ function loadIpaTable(): Record<string, TaskIpaPoints> {
 
 const PRINCIPAL_CODES = ['SL', 'TAKEOUT', 'SALADAS', 'L', 'S', 'A', 'B', 'C'] as const;
 
-export function resolveTaskIpaPoints(task: DailyTask): TaskIpaPoints {
+export function resolveTaskIpaPoints(
+  task: Pick<DailyTask, 'description' | 'type' | 'source' | 'ipaPoints'>
+): TaskIpaPoints {
   // 1. Se a tarefa tem pontuação IPA personalizada definida pelo administrador, prevalece sempre
   if (task.ipaPoints) {
     return {

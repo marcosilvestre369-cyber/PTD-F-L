@@ -121,7 +121,12 @@ function sanitizeAnnualScoreForViewer(
   viewerRole?: Role
 ): CollaboratorAnnualScore | null | undefined {
   if (!score || viewerRole === 'ADMIN') return score;
-  const { ipaLevel: _hiddenLevel, rawTotalPoints: _hiddenRaw, ...safeScore } = score;
+  const {
+    ipaLevel: _hiddenLevel,
+    rawTotalPoints: _hiddenRaw,
+    adjustmentPoints: _hiddenAdj,
+    ...safeScore
+  } = score;
   return safeScore;
 }
 
@@ -301,6 +306,43 @@ app.patch('/api/collaborators/:id/ipa-level', authenticateToken, requireRole(['A
   }
   return res.json({ success: true, collaborator: result.collaborator });
 }, { label: 'collaborators:ipa-level' }));
+
+app.get('/api/collaborators/:id/ipa-adjustment', authenticateToken, requireRole(['ADMIN']), limited((req, res) => {
+  const colab = storage.getCollaborators(true).find(c => c.id === req.params.id);
+  if (!colab) {
+    return res.status(404).json({ error: 'Colaborador não encontrado.' });
+  }
+  const year =
+    typeof req.query.year === 'string' && /^\d{4}$/.test(req.query.year)
+      ? req.query.year
+      : String(new Date().getFullYear());
+  const adjustment = storage.getIpaManualAdjustment(colab.mecanographicNumber, year) || null;
+  const currentScore = storage.getCollaboratorAnnualScore(colab.mecanographicNumber, year);
+  return res.json({ year, adjustment, currentScore });
+}, { label: 'collaborators:ipa-adjustment:get' }));
+
+app.patch('/api/collaborators/:id/ipa-adjustment', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
+  const { year, pointsDelta, note } = req.body;
+  const targetYear =
+    typeof year === 'string' && /^\d{4}$/.test(year)
+      ? year
+      : String(new Date().getFullYear());
+  const result = await storage.setCollaboratorIpaAdjustment(
+    req.params.id,
+    targetYear,
+    Number(pointsDelta ?? 0),
+    typeof note === 'string' ? note : undefined,
+    req.user!
+  );
+  if (!result.success) {
+    return res.status(400).json({ error: result.error });
+  }
+  const colab = storage.getCollaborators(true).find(c => c.id === req.params.id);
+  const currentScore = colab
+    ? storage.getCollaboratorAnnualScore(colab.mecanographicNumber, targetYear)
+    : null;
+  return res.json({ success: true, adjustment: result.adjustment, currentScore });
+}, { label: 'collaborators:ipa-adjustment:set' }));
 
 app.patch('/api/collaborators/:id/deactivate', authenticateToken, requireRole(['ADMIN']), limited((req, res) => {
   const result = storage.deactivateCollaborator(req.params.id, req.user!);

@@ -28,6 +28,9 @@ import type {
   SalesPopupAck,
   SalesDashboardSummary,
   SalesPopupResponse,
+  IpaTaskSnapshot,
+  IpaDaySnapshot,
+  IpaManualAdjustment,
 } from '../src/types/index.ts';
 import {
   buildSalesDashboardSummary,
@@ -99,6 +102,11 @@ export function getLisbonDateTimeParts(now: Date = new Date()): LisbonDateTimePa
   const utcDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
   const isoDay = utcDay === 0 ? 7 : utcDay;
   return { dateStr, year, month, day, hour, minute, second, isoDay };
+}
+
+function shiftDateIso(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d) + deltaDays * 86400000).toISOString().split('T')[0];
 }
 
 export function getWeekBoundsFromDate(dateStr: string, referenceYear?: number): {
@@ -199,6 +207,8 @@ interface AppStore {
   notifications: InAppNotification[];
   salesEntries: DailySalesEntry[];
   salesPopupAcks: SalesPopupAck[];
+  ipaDaySnapshots: IpaDaySnapshot[];
+  ipaAdjustments: IpaManualAdjustment[];
   deletedImportIds?: string[];
 }
 
@@ -229,6 +239,8 @@ class StorageManager {
       notifications: [],
       salesEntries: [],
       salesPopupAcks: [],
+      ipaDaySnapshots: [],
+      ipaAdjustments: [],
       deletedImportIds: [],
     };
     this.init();
@@ -421,16 +433,40 @@ class StorageManager {
   private async purgeImportFromFirestore(
     importId: string,
     knownTaskIds: string[] = [],
-    knownMealIds: string[] = []
+    knownMealIds: string[] = [],
+    options?: {
+      excludeTaskIds?: Set<string>;
+      excludeMealIds?: Set<string>;
+      importsOnly?: boolean;
+    }
   ): Promise<boolean> {
+    if (options?.importsOnly) {
+      const [impDirectOk, impQueryOk] = await Promise.all([
+        this.removeFromFirestore('imports', importId),
+        deleteDocumentsByField('imports', 'id', importId),
+      ]);
+      const ok = impDirectOk && impQueryOk;
+      if (ok) {
+        this.clearDeletedImportId(importId);
+      }
+      return ok;
+    }
+
+    const filteredTaskIds = options?.excludeTaskIds
+      ? knownTaskIds.filter(id => !options.excludeTaskIds!.has(id))
+      : knownTaskIds;
+    const filteredMealIds = options?.excludeMealIds
+      ? knownMealIds.filter(id => !options.excludeMealIds!.has(id))
+      : knownMealIds;
+
     const [impDirectOk, impQueryOk, tasksBatchOk, mealsBatchOk, tasksQueryOk, mealsQueryOk] =
       await Promise.all([
         this.removeFromFirestore('imports', importId),
         deleteDocumentsByField('imports', 'id', importId),
-        this.removeBatchFromFirestore('tasks', knownTaskIds),
-        this.removeBatchFromFirestore('meals', knownMealIds),
-        deleteDocumentsByField('tasks', 'importId', importId),
-        deleteDocumentsByField('meals', 'importId', importId),
+        this.removeBatchFromFirestore('tasks', filteredTaskIds),
+        this.removeBatchFromFirestore('meals', filteredMealIds),
+        deleteDocumentsByField('tasks', 'importId', importId, options?.excludeTaskIds),
+        deleteDocumentsByField('meals', 'importId', importId, options?.excludeMealIds),
       ]);
 
     const allOk =
@@ -439,6 +475,510 @@ class StorageManager {
       this.clearDeletedImportId(importId);
     }
     return allOk;
+  }
+
+  // ==================== HISTÓRICO IPA DESACOPLADO DAS ESCALAS ====================
+
+  private normalizeIpaTaskDesc(description: string): string {
+    return (description || '')
+      .replace(/\r?\n/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  private getIpaDaySnapshotId(mecanographicNumber: string, date: string): string {
+    return `ipa-day-${mecanographicNumber}-${date}`;
+  }
+
+  private toIpaTaskSnapshot(task: DailyTask): IpaTaskSnapshot {
+    return {
+      taskId: task.id,
+      description: task.description,
+      type: task.type,
+      source: task.source,
+      status: task.status,
+      ipaPoints: task.ipaPoints ? { ...task.ipaPoints } : undefined,
+      answeredAt: task.answeredAt,
+      updatedAt: task.updatedAt || task.answeredAt,
+    };
+  }
+
+  private mergeIpaTaskSnapshotEntry(
+    existing: IpaTaskSnapshot,
+    incoming: IpaTaskSnapshot,
+    forceReplace = false
+  ): IpaTaskSnapshot {
+    if (forceReplace) {
+      return { ...incoming };
+    }
+    // Se a entrada existente já tinha resposta e a nova vem "POR_ASSINALAR" sem resposta explícita, preservar resposta histórica
+    if (
+      existing.status !== 'POR_ASSINALAR' &&
+      incoming.status === 'POR_ASSINALAR' &&
+      !incoming.answeredAt
+    ) {
+      return {
+        ...existing,
+        taskId: incoming.taskId || existing.taskId,
+        description: incoming.description || existing.description,
+        ipaPoints: incoming.ipaPoints ?? existing.ipaPoints,
+      };
+    }
+    if (existing.status === 'POR_ASSINALAR' && incoming.status !== 'POR_ASSINALAR') {
+      return { ...incoming };
+    }
+    const existingTs = existing.updatedAt || existing.answeredAt || '';
+    const incomingTs = incoming.updatedAt || incoming.answeredAt || '';
+    if (incomingTs >= existingTs) {
+      return {
+        ...incoming,
+        ipaPoints: incoming.ipaPoints ?? existing.ipaPoints,
+      };
+    }
+    return { ...existing };
+  }
+
+  private upsertIpaDaySnapshot(
+    mecanographicNumber: string,
+    date: string,
+    incomingTasks: IpaTaskSnapshot[],
+    options?: { forceReplace?: boolean }
+  ): IpaDaySnapshot | null {
+    if (!mecanographicNumber || !date || date < OFFICIAL_LAUNCH_DATE) return null;
+    if (this.isExcludedFromTasks(mecanographicNumber)) return null;
+    if (!incomingTasks || incomingTasks.length === 0) return null;
+
+    this.store.ipaDaySnapshots = this.store.ipaDaySnapshots || [];
+    const docId = this.getIpaDaySnapshotId(mecanographicNumber, date);
+    let existing = this.store.ipaDaySnapshots.find(
+      s => s.id === docId || (s.mecanographicNumber === mecanographicNumber && s.date === date)
+    );
+
+    const prevSerialized = existing ? JSON.stringify(existing.tasks) : '';
+
+    const mergedList: IpaTaskSnapshot[] = options?.forceReplace
+      ? []
+      : (existing?.tasks || []).map(t => ({ ...t }));
+
+    for (const inc of incomingTasks) {
+      const normIncDesc = this.normalizeIpaTaskDesc(inc.description);
+      const matchIdx = mergedList.findIndex(
+        item =>
+          item.taskId === inc.taskId ||
+          (item.type === inc.type && this.normalizeIpaTaskDesc(item.description) === normIncDesc)
+      );
+      if (matchIdx >= 0) {
+        mergedList[matchIdx] = this.mergeIpaTaskSnapshotEntry(
+          mergedList[matchIdx],
+          inc,
+          Boolean(options?.forceReplace)
+        );
+      } else {
+        mergedList.push({ ...inc });
+      }
+    }
+
+    mergedList.sort((a, b) => a.taskId.localeCompare(b.taskId));
+    const nextSerialized = JSON.stringify(mergedList);
+
+    if (existing && prevSerialized === nextSerialized) {
+      return null;
+    }
+
+    const now = new Date().toISOString();
+    if (existing) {
+      existing.id = docId;
+      existing.docType = 'IPA_DAY_SNAPSHOT';
+      existing.tasks = mergedList;
+      existing.updatedAt = now;
+      return existing;
+    }
+
+    const created: IpaDaySnapshot = {
+      id: docId,
+      docType: 'IPA_DAY_SNAPSHOT',
+      mecanographicNumber,
+      date,
+      tasks: mergedList,
+      updatedAt: now,
+    };
+    this.store.ipaDaySnapshots.push(created);
+    return created;
+  }
+
+  private snapshotLiveDayForIpa(
+    mecanographicNumber: string,
+    date: string,
+    options?: {
+      forceIfSnapshotExists?: boolean;
+      extraTasks?: DailyTask[];
+      forceReplace?: boolean;
+    }
+  ): IpaDaySnapshot | null {
+    if (!mecanographicNumber || !date || date < OFFICIAL_LAUNCH_DATE) return null;
+    if (this.isExcludedFromTasks(mecanographicNumber)) return null;
+
+    const liveDayTasks = (this.store.tasks || []).filter(
+      t => t.mecanographicNumber === mecanographicNumber && t.date === date
+    );
+    const byId = new Map<string, DailyTask>();
+    for (const t of liveDayTasks) byId.set(t.id, t);
+    for (const t of options?.extraTasks || []) {
+      if (t.mecanographicNumber === mecanographicNumber && t.date === date && !byId.has(t.id)) {
+        byId.set(t.id, t);
+      }
+    }
+    const combined = Array.from(byId.values());
+    if (combined.length === 0) return null;
+
+    const isLocked = isTaskStatusLockedForCollaborator(date);
+    const hasAnswered = combined.some(t => t.status !== 'POR_ASSINALAR');
+    const alreadyExists = (this.store.ipaDaySnapshots || []).some(
+      s => s.mecanographicNumber === mecanographicNumber && s.date === date
+    );
+
+    if (!isLocked && !hasAnswered && !(options?.forceIfSnapshotExists && alreadyExists)) {
+      return null;
+    }
+
+    return this.upsertIpaDaySnapshot(
+      mecanographicNumber,
+      date,
+      combined.map(t => this.toIpaTaskSnapshot(t)),
+      { forceReplace: options?.forceReplace }
+    );
+  }
+
+  private snapshotTasksBeforeScheduleRemoval(tasksBeingRemoved: DailyTask[]): IpaDaySnapshot[] {
+    if (!tasksBeingRemoved || tasksBeingRemoved.length === 0) return [];
+    const grouped = new Map<string, { num: string; date: string; tasks: DailyTask[] }>();
+    for (const t of tasksBeingRemoved) {
+      if (!t.mecanographicNumber || !t.date || t.date < OFFICIAL_LAUNCH_DATE) continue;
+      if (this.isExcludedFromTasks(t.mecanographicNumber)) continue;
+      const key = `${t.mecanographicNumber}::${t.date}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.tasks.push(t);
+      } else {
+        grouped.set(key, { num: t.mecanographicNumber, date: t.date, tasks: [t] });
+      }
+    }
+
+    const updatedSnapshots: IpaDaySnapshot[] = [];
+    for (const entry of grouped.values()) {
+      const snap = this.snapshotLiveDayForIpa(entry.num, entry.date, {
+        forceIfSnapshotExists: true,
+        extraTasks: entry.tasks,
+      });
+      if (snap) updatedSnapshots.push(snap);
+    }
+    return updatedSnapshots;
+  }
+
+  private removeTaskFromIpaSnapshot(task: DailyTask): {
+    updatedSnapshot?: IpaDaySnapshot;
+    deletedSnapshotId?: string;
+  } {
+    this.store.ipaDaySnapshots = this.store.ipaDaySnapshots || [];
+    const idx = this.store.ipaDaySnapshots.findIndex(
+      s => s.mecanographicNumber === task.mecanographicNumber && s.date === task.date
+    );
+    if (idx < 0) return {};
+
+    const snap = this.store.ipaDaySnapshots[idx];
+    const normDesc = this.normalizeIpaTaskDesc(task.description);
+    const nextTasks = snap.tasks.filter(
+      st =>
+        st.taskId !== task.id &&
+        !(st.type === task.type && this.normalizeIpaTaskDesc(st.description) === normDesc)
+    );
+    if (nextTasks.length === snap.tasks.length) return {};
+
+    if (nextTasks.length === 0) {
+      this.store.ipaDaySnapshots.splice(idx, 1);
+      return { deletedSnapshotId: snap.id };
+    }
+
+    snap.tasks = nextTasks;
+    snap.updatedAt = new Date().toISOString();
+    return { updatedSnapshot: snap };
+  }
+
+  private findArchivedTaskSnapshot(
+    mecanographicNumber: string,
+    date: string,
+    type: DailyTask['type'],
+    description: string
+  ): IpaTaskSnapshot | undefined {
+    const snap = (this.store.ipaDaySnapshots || []).find(
+      s => s.mecanographicNumber === mecanographicNumber && s.date === date
+    );
+    if (!snap) return undefined;
+    const normDesc = this.normalizeIpaTaskDesc(description);
+    return snap.tasks.find(
+      t => t.type === type && this.normalizeIpaTaskDesc(t.description) === normDesc
+    );
+  }
+
+  private backfillIpaSnapshotsFromLiveTasks(): IpaDaySnapshot[] {
+    const grouped = new Map<string, { num: string; date: string; tasks: DailyTask[] }>();
+    for (const t of this.store.tasks || []) {
+      if (!t.mecanographicNumber || !t.date || t.date < OFFICIAL_LAUNCH_DATE) continue;
+      if (this.isExcludedFromTasks(t.mecanographicNumber)) continue;
+      const key = `${t.mecanographicNumber}::${t.date}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.tasks.push(t);
+      } else {
+        grouped.set(key, { num: t.mecanographicNumber, date: t.date, tasks: [t] });
+      }
+    }
+
+    const changed: IpaDaySnapshot[] = [];
+    for (const entry of grouped.values()) {
+      const isLocked = isTaskStatusLockedForCollaborator(entry.date);
+      const hasAnswered = entry.tasks.some(t => t.status !== 'POR_ASSINALAR');
+      if (!isLocked && !hasAnswered) continue;
+      const snap = this.upsertIpaDaySnapshot(
+        entry.num,
+        entry.date,
+        entry.tasks.map(t => this.toIpaTaskSnapshot(t))
+      );
+      if (snap) changed.push(snap);
+    }
+    return changed;
+  }
+
+  private inferTaskTypeAndSourceFromDesc(description: string): {
+    type: DailyTask['type'];
+    source: DailyTask['source'];
+  } {
+    const norm = (description || '')
+      .replace(/\r?\n/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase();
+    const principalCodes = ['SL', 'TAKEOUT', 'SALADAS', 'L', 'S', 'A', 'B', 'C'];
+    for (const code of principalCodes) {
+      if (
+        norm === code ||
+        norm === `TAREFA ${code}` ||
+        norm.startsWith(`${code} (`) ||
+        norm.startsWith(`${code}(`) ||
+        norm.startsWith(`${code} -`) ||
+        norm.startsWith(`${code} `)
+      ) {
+        return { type: 'PRINCIPAL', source: 'PTD' };
+      }
+    }
+    return { type: 'SECUNDARIA', source: 'PTS' };
+  }
+
+  /**
+   * Recuperação automática de segurança:
+   * 1) Se um import PUBLICADO teve as suas tarefas apagadas na nuvem pela antiga condição de corrida,
+   *    reconstrói as tarefas em falta a partir das linhas guardadas no registo de importação.
+   * 2) Reconstrói registos IPA em falta a partir do histórico local de auditoria (ASSINALAR_TAREFA).
+   * 3) Faz backfill dos snapshots IPA diários para todos os dias fechados ou já assinalados.
+   */
+  private recoverMissingTasksAndIpaHistory(): {
+    recoveredTasks: DailyTask[];
+    changedSnapshots: IpaDaySnapshot[];
+  } {
+    const recoveredTasks: DailyTask[] = [];
+    const changedSnapshotsMap = new Map<string, IpaDaySnapshot>();
+
+    // Passo 1: Construir índice de respostas a partir de auditorias locais (mais antiga -> mais recente)
+    const auditAnswersByKey = new Map<
+      string,
+      {
+        mecanographicNumber: string;
+        date: string;
+        description: string;
+        status: TaskStatus;
+        timestamp: string;
+        authorName: string;
+      }
+    >();
+
+    const chronoAudits = [...(this.store.audits || [])].sort((a, b) =>
+      (a.timestamp || '').localeCompare(b.timestamp || '')
+    );
+    for (const entry of chronoAudits) {
+      if (entry.action !== 'ASSINALAR_TAREFA' || !entry.details || !entry.timestamp) continue;
+      const colab = this.getCollaboratorByNumber(entry.authorNumber);
+      if (!colab || colab.role !== 'COLABORADOR') continue;
+      const m = entry.details.match(/^Tarefa "(.+)" alterada para (FEITA|NAO_FEITA|POR_ASSINALAR)$/);
+      if (!m) continue;
+      const desc = m[1].trim();
+      const status = m[2] as TaskStatus;
+      const tsDate = new Date(entry.timestamp);
+      if (Number.isNaN(tsDate.getTime())) continue;
+      const lisbon = getLisbonDateTimeParts(tsDate);
+      const taskDate = lisbon.hour < 2 ? shiftDateIso(lisbon.dateStr, -1) : lisbon.dateStr;
+      if (taskDate < OFFICIAL_LAUNCH_DATE) continue;
+
+      const key = `${colab.mecanographicNumber}::${taskDate}::${this.normalizeIpaTaskDesc(desc)}`;
+      auditAnswersByKey.set(key, {
+        mecanographicNumber: colab.mecanographicNumber,
+        date: taskDate,
+        description: desc,
+        status,
+        timestamp: entry.timestamp,
+        authorName: colab.name,
+      });
+    }
+
+    // Passo 2: Recuperar tarefas de importações PUBLICADAS cujas tarefas foram apagadas por corrida de escrita
+    const absentRegex = /^(FOLGA|F[ÉE]RIAS|AUS[ÊE]NCIA|BAIXA)$/i;
+    for (const imp of this.store.imports || []) {
+      if (imp.status !== 'PUBLICADO' || !Array.isArray(imp.rows) || imp.rows.length === 0) continue;
+
+      const rowsByDate = new Map<string, typeof imp.rows>();
+      for (const row of imp.rows) {
+        if (!row.isMatched || !row.mecanographicNumber || !row.date || row.date < OFFICIAL_LAUNCH_DATE) {
+          continue;
+        }
+        if (this.isExcludedFromTasks(row.mecanographicNumber)) continue;
+        const descClean = (row.description || '').trim();
+        if (!descClean || absentRegex.test(descClean)) continue;
+        const list = rowsByDate.get(row.date) || [];
+        list.push(row);
+        rowsByDate.set(row.date, list);
+      }
+
+      for (const [dateStr, dateRows] of rowsByDate.entries()) {
+        const hasAnyTaskForSourceAndDate = (this.store.tasks || []).some(
+          t => t.date === dateStr && t.source === imp.sourceType
+        );
+        if (hasAnyTaskForSourceAndDate) continue;
+
+        // Nenhuma tarefa encontrada para uma importação PUBLICADA nesta data -> recuperar!
+        for (const row of dateRows) {
+          const colab = this.getCollaboratorByNumber(row.mecanographicNumber!);
+          if (!colab || colab.role !== 'COLABORADOR') continue;
+          const descClean = row.description.trim();
+          const slug = this.normalizeIpaTaskDesc(descClean)
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 32) || 'tarefa';
+          const taskId =
+            imp.sourceType === 'PTD'
+              ? `task-ptd-${colab.mecanographicNumber}-${dateStr}`
+              : `task-pts-${slug}-${colab.mecanographicNumber}-${dateStr}`;
+
+          if (this.store.tasks.some(t => t.id === taskId)) continue;
+
+          const archived = this.findArchivedTaskSnapshot(
+            colab.mecanographicNumber,
+            dateStr,
+            row.taskType || (imp.sourceType === 'PTD' ? 'PRINCIPAL' : 'SECUNDARIA'),
+            descClean
+          );
+          const auditKey = `${colab.mecanographicNumber}::${dateStr}::${this.normalizeIpaTaskDesc(descClean)}`;
+          const audited = auditAnswersByKey.get(auditKey);
+
+          const restoredStatus: TaskStatus =
+            archived?.status && archived.status !== 'POR_ASSINALAR'
+              ? archived.status
+              : audited?.status || 'POR_ASSINALAR';
+          const restoredAnsweredAt =
+            archived?.status && archived.status !== 'POR_ASSINALAR'
+              ? archived.answeredAt
+              : audited?.timestamp;
+
+          const restoredTask: DailyTask = {
+            id: taskId,
+            collaboratorId: colab.id,
+            mecanographicNumber: colab.mecanographicNumber,
+            collaboratorName: colab.name,
+            date: dateStr,
+            description: descClean,
+            type: row.taskType || (imp.sourceType === 'PTD' ? 'PRINCIPAL' : 'SECUNDARIA'),
+            source: imp.sourceType,
+            time: row.time,
+            ipaPoints: archived?.ipaPoints,
+            importId: imp.id,
+            status: restoredStatus,
+            answeredAt: restoredAnsweredAt,
+            answeredBy: restoredAnsweredAt ? colab.name : undefined,
+            updatedAt: restoredAnsweredAt || new Date().toISOString(),
+            history: [],
+          };
+          this.store.tasks.push(restoredTask);
+          recoveredTasks.push(restoredTask);
+        }
+      }
+    }
+
+    // Passo 3: Reconstruir snapshots IPA em falta a partir de auditorias locais ASSINALAR_TAREFA
+    for (const audited of auditAnswersByKey.values()) {
+      const normDesc = this.normalizeIpaTaskDesc(audited.description);
+      const prevDate = shiftDateIso(audited.date, -1);
+
+      const liveMatch = (this.store.tasks || []).find(
+        t =>
+          t.mecanographicNumber === audited.mecanographicNumber &&
+          (t.date === audited.date || t.date === prevDate) &&
+          this.normalizeIpaTaskDesc(t.description) === normDesc
+      );
+      if (liveMatch) {
+        if (
+          liveMatch.status === 'POR_ASSINALAR' &&
+          !liveMatch.answeredAt &&
+          audited.status !== 'POR_ASSINALAR'
+        ) {
+          liveMatch.status = audited.status;
+          liveMatch.answeredAt = audited.timestamp;
+          liveMatch.answeredBy = audited.authorName;
+          liveMatch.updatedAt = audited.timestamp;
+          if (!recoveredTasks.some(r => r.id === liveMatch.id)) {
+            recoveredTasks.push(liveMatch);
+          }
+        }
+        continue;
+      }
+
+      const existingSnap = (this.store.ipaDaySnapshots || []).find(
+        s =>
+          s.mecanographicNumber === audited.mecanographicNumber &&
+          (s.date === audited.date || s.date === prevDate) &&
+          s.tasks.some(st => this.normalizeIpaTaskDesc(st.description) === normDesc)
+      );
+      if (existingSnap) continue;
+
+      const inferred = this.inferTaskTypeAndSourceFromDesc(audited.description);
+      const slug = normDesc
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32) || 'tarefa';
+      const snap = this.upsertIpaDaySnapshot(audited.mecanographicNumber, audited.date, [
+        {
+          taskId: `recovered-audit-${audited.mecanographicNumber}-${audited.date}-${slug}`,
+          description: audited.description,
+          type: inferred.type,
+          source: inferred.source,
+          status: audited.status,
+          answeredAt: audited.timestamp,
+          updatedAt: audited.timestamp,
+        },
+      ]);
+      if (snap) changedSnapshotsMap.set(snap.id, snap);
+    }
+
+    // Passo 4: Backfill de snapshots IPA diários a partir de todas as tarefas vivas em dias fechados ou respondidos
+    const backfilled = this.backfillIpaSnapshotsFromLiveTasks();
+    for (const snap of backfilled) {
+      changedSnapshotsMap.set(snap.id, snap);
+    }
+
+    return {
+      recoveredTasks,
+      changedSnapshots: Array.from(changedSnapshotsMap.values()),
+    };
   }
 
   private init() {
@@ -462,11 +1002,16 @@ class StorageManager {
         this.store.notifications = this.store.notifications || [];
         this.store.salesEntries = this.store.salesEntries || [];
         this.store.salesPopupAcks = this.store.salesPopupAcks || [];
+        this.store.ipaDaySnapshots = this.store.ipaDaySnapshots || [];
+        this.store.ipaAdjustments = this.store.ipaAdjustments || [];
         this.store.deletedImportIds = this.store.deletedImportIds || [];
 
         // Requisito: Administrador Marco Silvestre não está presente nas tarefas operacionais de loja
         this.store.tasks = this.store.tasks.filter(t => t.mecanographicNumber !== '56359');
         this.store.meals = this.store.meals.filter(m => m.mecanographicNumber !== '56359');
+        this.store.ipaDaySnapshots = this.store.ipaDaySnapshots.filter(
+          s => s.mecanographicNumber !== '56359'
+        );
 
         // Yasmin Silva despromovida para Colaborador
         const yasmin = this.store.collaborators.find(c => c.mecanographicNumber === '436450');
@@ -522,6 +1067,7 @@ class StorageManager {
         }
 
         this.normalizeImportPrecedence();
+        this.recoverMissingTasksAndIpaHistory();
         this.hadLocalStore = true;
         this.save();
       } else {
@@ -552,6 +1098,9 @@ class StorageManager {
           notifications: [],
           salesEntries: [],
           salesPopupAcks: [],
+          ipaDaySnapshots: [],
+          ipaAdjustments: [],
+          deletedImportIds: [],
         };
         this.save();
       }
@@ -573,6 +1122,9 @@ class StorageManager {
         notifications: [],
         salesEntries: [],
         salesPopupAcks: [],
+        ipaDaySnapshots: [],
+        ipaAdjustments: [],
+        deletedImportIds: [],
       };
     }
   }
@@ -765,6 +1317,15 @@ class StorageManager {
       return true;
     });
 
+    // 8. Limpar snapshots IPA anteriores ao arranque oficial
+    this.store.ipaDaySnapshots = (this.store.ipaDaySnapshots || []).filter(s => {
+      if ((s.date || '') < OFFICIAL_LAUNCH_DATE) {
+        changed = true;
+        return false;
+      }
+      return true;
+    });
+
     this.store.officialLaunchResetApplied = OFFICIAL_LAUNCH_DATE;
 
     return {
@@ -863,8 +1424,8 @@ class StorageManager {
     const deltaStocksToPush: StockRecord[] = [];
     const deltaPdesToPush: PdeRequest[] = [];
     const deltaNotifsToPush: InAppNotification[] = [];
+    const deltaIpaSnapshotsToPush = new Map<string, IpaDaySnapshot>();
     const staleRemoteImportIds = new Set<string>(this.store.deletedImportIds || []);
-    const staleRemoteTaskIds: string[] = [];
     const staleRemoteMealIds: string[] = [];
 
     try {
@@ -927,16 +1488,12 @@ class StorageManager {
           changed = true;
         }
 
-        // 3. Tarefas (merge seguro por timestamp para nunca reverter alterações locais mais recentes)
+        // 3. Tarefas (merge seguro por timestamp — nunca descartar nem apagar tarefas remotas no arranque para proteger IPA)
         if (remote.tasks && remote.tasks.length > 0) {
           const taskMap = new Map(this.store.tasks.map(t => [t.id, t]));
           const remoteTaskMap = new Map<string, DailyTask>();
           for (const rt of remote.tasks) {
             if (rt.mecanographicNumber === '56359') continue;
-            if (rt.importId && staleRemoteImportIds.has(rt.importId)) {
-              staleRemoteTaskIds.push(rt.id);
-              continue;
-            }
             remoteTaskMap.set(rt.id, rt);
             if (this.mutatedKeys.has(`tasks:${rt.id}`)) continue;
             const local = taskMap.get(rt.id);
@@ -1094,6 +1651,38 @@ class StorageManager {
           changed = true;
         }
 
+        // 10. Histórico IPA desacoplado das escalas (snapshots diários + ajustes manuais)
+        if (remote.ipaDaySnapshots && remote.ipaDaySnapshots.length > 0) {
+          for (const rsnap of remote.ipaDaySnapshots) {
+            if (!rsnap || !rsnap.mecanographicNumber || !rsnap.date || !Array.isArray(rsnap.tasks)) {
+              continue;
+            }
+            if (rsnap.mecanographicNumber === '56359') continue;
+            const docId = rsnap.id || this.getIpaDaySnapshotId(rsnap.mecanographicNumber, rsnap.date);
+            if (this.mutatedKeys.has(`statistics:${docId}`)) continue;
+            const merged = this.upsertIpaDaySnapshot(rsnap.mecanographicNumber, rsnap.date, rsnap.tasks);
+            if (merged) changed = true;
+          }
+        }
+
+        if (remote.ipaAdjustments && remote.ipaAdjustments.length > 0) {
+          const adjMap = new Map(
+            (this.store.ipaAdjustments || []).map(a => [`${a.mecanographicNumber}::${a.year}`, a])
+          );
+          for (const radj of remote.ipaAdjustments) {
+            if (!radj || !radj.mecanographicNumber || !radj.year) continue;
+            const docId = radj.id || `ipa-adj-${radj.mecanographicNumber}-${radj.year}`;
+            if (this.mutatedKeys.has(`statistics:${docId}`)) continue;
+            const key = `${radj.mecanographicNumber}::${radj.year}`;
+            const local = adjMap.get(key);
+            if (!local || (radj.updatedAt && (!local.updatedAt || radj.updatedAt >= local.updatedAt))) {
+              adjMap.set(key, { ...radj, id: docId, docType: 'IPA_ADJUSTMENT' });
+              changed = true;
+            }
+          }
+          this.store.ipaAdjustments = Array.from(adjMap.values());
+        }
+
         let henriqueMigrated = false;
         if (this.migrateCollaboratorNumber('56813', '50813', 'HENRIQUE SOUSA')) {
           changed = true;
@@ -1147,6 +1736,33 @@ class StorageManager {
             );
           }
           changed = true;
+        }
+
+        // Recuperar automaticamente tarefas perdidas de importações publicadas, auditorias e fazer backfill do histórico IPA
+        const recovery = this.recoverMissingTasksAndIpaHistory();
+        if (recovery.recoveredTasks.length > 0) {
+          for (const rt of recovery.recoveredTasks) {
+            if (!deltaTasksToPush.some(t => t.id === rt.id)) {
+              deltaTasksToPush.push(rt);
+            }
+          }
+          changed = true;
+          console.log(
+            `[IPA Recovery] Recuperadas ${recovery.recoveredTasks.length} tarefa(s) em falta a partir de importações/auditorias.`
+          );
+        }
+        if (recovery.changedSnapshots.length > 0) {
+          for (const snap of recovery.changedSnapshots) {
+            deltaIpaSnapshotsToPush.set(snap.id, snap);
+          }
+          changed = true;
+        }
+        // Enviar também snapshots locais ainda não presentes no Firestore
+        const remoteSnapIds = new Set((remote.ipaDaySnapshots || []).map(s => s.id));
+        for (const localSnap of this.store.ipaDaySnapshots || []) {
+          if (!remoteSnapIds.has(localSnap.id)) {
+            deltaIpaSnapshotsToPush.set(localSnap.id, localSnap);
+          }
         }
 
         if (changed) {
@@ -1222,15 +1838,20 @@ class StorageManager {
         console.log(`[Firebase] Catálogo sincronizado: ${articleIdsToDelete.length} artigos descontinuados removidos.`);
       }
 
-      // Remover do Firestore quaisquer versões de escalas já eliminadas ou substituídas localmente
-      if (staleRemoteTaskIds.length > 0) {
-        await this.removeBatchFromFirestore('tasks', staleRemoteTaskIds);
-      }
+      // Remover do Firestore apenas metadados de versões de importação duplicadas/eliminadas (NUNCA apagar tarefas no arranque!)
       if (staleRemoteMealIds.length > 0) {
         await this.removeBatchFromFirestore('meals', staleRemoteMealIds);
       }
       for (const obsoleteImportId of staleRemoteImportIds) {
-        await this.purgeImportFromFirestore(obsoleteImportId);
+        await this.purgeImportFromFirestore(obsoleteImportId, [], [], { importsOnly: true });
+      }
+
+      // Enviar snapshots IPA novos/atualizados para a nuvem
+      if (deltaIpaSnapshotsToPush.size > 0) {
+        await this.persistBatchToFirestore(
+          'statistics',
+          Array.from(deltaIpaSnapshotsToPush.values()).map(s => ({ ...s, docType: 'IPA_DAY_SNAPSHOT' }))
+        );
       }
 
       // Enviar apenas registos locais comprovadamente mais recentes que a nuvem (ex: após falha temporária anterior)
@@ -1574,6 +2195,20 @@ class StorageManager {
         changed = true;
       }
     });
+    (this.store.ipaDaySnapshots || []).forEach(s => {
+      if (s.mecanographicNumber === oldNumber) {
+        s.mecanographicNumber = newNumber;
+        s.id = this.getIpaDaySnapshotId(newNumber, s.date);
+        changed = true;
+      }
+    });
+    (this.store.ipaAdjustments || []).forEach(a => {
+      if (a.mecanographicNumber === oldNumber) {
+        a.mecanographicNumber = newNumber;
+        a.id = `ipa-adj-${newNumber}-${a.year}`;
+        changed = true;
+      }
+    });
 
     return changed;
   }
@@ -1795,6 +2430,29 @@ class StorageManager {
         }
         if (modified) syncDocument('notifications', n.id, n);
       });
+
+      if (oldNumber !== nextNumber) {
+        (this.store.ipaDaySnapshots || []).forEach(s => {
+          if (s.mecanographicNumber === oldNumber) {
+            const oldId = s.id;
+            s.mecanographicNumber = nextNumber;
+            s.id = this.getIpaDaySnapshotId(nextNumber, s.date);
+            s.updatedAt = new Date().toISOString();
+            if (oldId !== s.id) deleteDocument('statistics', oldId);
+            syncDocument('statistics', s.id, { ...s, docType: 'IPA_DAY_SNAPSHOT' });
+          }
+        });
+        (this.store.ipaAdjustments || []).forEach(a => {
+          if (a.mecanographicNumber === oldNumber) {
+            const oldId = a.id;
+            a.mecanographicNumber = nextNumber;
+            a.id = `ipa-adj-${nextNumber}-${a.year}`;
+            a.updatedAt = new Date().toISOString();
+            if (oldId !== a.id) deleteDocument('statistics', oldId);
+            syncDocument('statistics', a.id, { ...a, docType: 'IPA_ADJUSTMENT' });
+          }
+        });
+      }
     }
 
     const changes: string[] = [];
@@ -2028,6 +2686,9 @@ class StorageManager {
       : '';
 
     this.store.tasks.push(newTask);
+    const updatedIpaSnap = this.snapshotLiveDayForIpa(colab.mecanographicNumber, date, {
+      forceIfSnapshotExists: true,
+    });
     this.logAudit(
       author.mecanographicNumber,
       author.name,
@@ -2037,6 +2698,14 @@ class StorageManager {
     );
 
     const syncOps: Promise<any>[] = [this.persistToFirestore('tasks', newTask.id, newTask)];
+    if (updatedIpaSnap) {
+      syncOps.push(
+        this.persistToFirestore('statistics', updatedIpaSnap.id, {
+          ...updatedIpaSnap,
+          docType: 'IPA_DAY_SNAPSHOT',
+        })
+      );
+    }
 
     // Criar notificação na app para o colaborador destinatário (quando atribuída por admin/outro colaborador)
     if (author.mecanographicNumber !== colab.mecanographicNumber) {
@@ -2108,8 +2777,21 @@ class StorageManager {
     task.answeredBy = user.name;
     task.updatedAt = answeredAt;
 
+    const updatedIpaSnap = this.snapshotLiveDayForIpa(task.mecanographicNumber, task.date, {
+      forceIfSnapshotExists: true,
+    });
+
     this.logAudit(user.mecanographicNumber, user.name, 'ASSINALAR_TAREFA', 'Tarefa', `Tarefa "${task.description}" alterada para ${status}`);
-    await this.waitBrieflyForFirestore(this.persistToFirestore('tasks', task.id, task));
+    const syncOps: Promise<any>[] = [this.persistToFirestore('tasks', task.id, task)];
+    if (updatedIpaSnap) {
+      syncOps.push(
+        this.persistToFirestore('statistics', updatedIpaSnap.id, {
+          ...updatedIpaSnap,
+          docType: 'IPA_DAY_SNAPSHOT',
+        })
+      );
+    }
+    await this.waitBrieflyForFirestore(Promise.all(syncOps));
     return { success: true, task };
   }
 
@@ -2148,8 +2830,21 @@ class StorageManager {
     }
     task.updatedAt = new Date().toISOString();
 
+    const updatedIpaSnap = this.snapshotLiveDayForIpa(task.mecanographicNumber, task.date, {
+      forceIfSnapshotExists: true,
+    });
+
     this.logAudit(user.mecanographicNumber, user.name, 'EDITAR_TAREFA', 'Tarefa', `Tarefa "${task.id}" editada: ${task.description}`);
-    await this.waitBrieflyForFirestore(this.persistToFirestore('tasks', task.id, task));
+    const syncOps: Promise<any>[] = [this.persistToFirestore('tasks', task.id, task)];
+    if (updatedIpaSnap) {
+      syncOps.push(
+        this.persistToFirestore('statistics', updatedIpaSnap.id, {
+          ...updatedIpaSnap,
+          docType: 'IPA_DAY_SNAPSHOT',
+        })
+      );
+    }
+    await this.waitBrieflyForFirestore(Promise.all(syncOps));
     return { success: true, task };
   }
 
@@ -2173,8 +2868,20 @@ class StorageManager {
     }
 
     this.store.tasks.splice(index, 1);
+    const snapChange = this.removeTaskFromIpaSnapshot(task);
     this.logAudit(user.mecanographicNumber, user.name, 'ELIMINAR_TAREFA', 'Tarefa', `Tarefa "${task.description}" de ${task.collaboratorName} removida.`);
-    await this.waitBrieflyForFirestore(this.removeFromFirestore('tasks', taskId));
+    const syncOps: Promise<any>[] = [this.removeFromFirestore('tasks', taskId)];
+    if (snapChange.updatedSnapshot) {
+      syncOps.push(
+        this.persistToFirestore('statistics', snapChange.updatedSnapshot.id, {
+          ...snapChange.updatedSnapshot,
+          docType: 'IPA_DAY_SNAPSHOT',
+        })
+      );
+    } else if (snapChange.deletedSnapshotId) {
+      syncOps.push(this.removeFromFirestore('statistics', snapChange.deletedSnapshotId));
+    }
+    await this.waitBrieflyForFirestore(Promise.all(syncOps));
     return { success: true };
   }
 
@@ -3070,13 +3777,18 @@ class StorageManager {
       existingTasksMap.set(key, t);
     }
 
+    const removedTasks: DailyTask[] = [];
     const removedTaskIds: string[] = [];
     this.store.tasks = this.store.tasks.filter(t => {
       if (t.type === 'ADICIONAL') return true;
       if (t.source !== importRecord.sourceType) return true;
+      removedTasks.push(t);
       removedTaskIds.push(t.id);
       return false;
     });
+
+    // Garantir preservação definitiva dos pontos IPA antes de substituir tarefas antigas
+    const updatedIpaSnapshots = this.snapshotTasksBeforeScheduleRemoval(removedTasks);
 
     const addedTasks: DailyTask[] = [];
     for (const nt of newTasks) {
@@ -3092,6 +3804,19 @@ class StorageManager {
         nt.answeredAt = prev.answeredAt;
         nt.answeredBy = prev.answeredBy;
         nt.history = [...prev.history];
+      } else {
+        const archived = this.findArchivedTaskSnapshot(
+          nt.mecanographicNumber,
+          nt.date,
+          nt.type,
+          nt.description
+        );
+        if (archived && archived.status !== 'POR_ASSINALAR') {
+          nt.status = archived.status;
+          nt.answeredAt = archived.answeredAt;
+          nt.updatedAt = archived.updatedAt || archived.answeredAt;
+          if (archived.ipaPoints && !nt.ipaPoints) nt.ipaPoints = { ...archived.ipaPoints };
+        }
       }
       this.store.tasks.push(nt);
       addedTasks.push(nt);
@@ -3138,14 +3863,29 @@ class StorageManager {
     const newTaskIds = new Set(addedTasks.map(t => t.id));
     const newMealIds = new Set(validMeals.map(m => m.id));
     await this.waitBrieflyForFirestore(
-      Promise.all([
-        this.persistToFirestore('imports', importRecord.id, importRecord),
-        this.removeBatchFromFirestore('tasks', removedTaskIds.filter(id => !newTaskIds.has(id))),
-        this.removeBatchFromFirestore('meals', removedMealIds.filter(id => !newMealIds.has(id))),
-        this.persistBatchToFirestore('tasks', addedTasks),
-        this.persistBatchToFirestore('meals', validMeals),
-        ...supersededIds.map(oldId => this.purgeImportFromFirestore(oldId)),
-      ]),
+      (async () => {
+        if (updatedIpaSnapshots.length > 0) {
+          await this.persistBatchToFirestore(
+            'statistics',
+            updatedIpaSnapshots.map(s => ({ ...s, docType: 'IPA_DAY_SNAPSHOT' }))
+          );
+        }
+        await Promise.all([
+          this.persistToFirestore('imports', importRecord.id, importRecord),
+          this.persistBatchToFirestore('tasks', addedTasks),
+          this.persistBatchToFirestore('meals', validMeals),
+        ]);
+        await Promise.all([
+          this.removeBatchFromFirestore('tasks', removedTaskIds.filter(id => !newTaskIds.has(id))),
+          this.removeBatchFromFirestore('meals', removedMealIds.filter(id => !newMealIds.has(id))),
+          ...supersededIds.map(oldId =>
+            this.purgeImportFromFirestore(oldId, [], [], {
+              excludeTaskIds: newTaskIds,
+              excludeMealIds: newMealIds,
+            })
+          ),
+        ]);
+      })(),
       25_000
     );
 
@@ -3185,10 +3925,12 @@ class StorageManager {
       }
     }
 
+    const removedTasks: DailyTask[] = [];
     const removedTaskIds: string[] = [];
     this.store.tasks = this.store.tasks.filter(t => {
       if (t.type === 'ADICIONAL') return true;
       if (t.importId === importId) {
+        removedTasks.push(t);
         removedTaskIds.push(t.id);
         return false;
       }
@@ -3197,11 +3939,15 @@ class StorageManager {
         targetDates.has(t.date) &&
         !activeDatesSameSource.has(t.date)
       ) {
+        removedTasks.push(t);
         removedTaskIds.push(t.id);
         return false;
       }
       return true;
     });
+
+    // Preservar permanentemente o histórico IPA de todas as tarefas respondidas ou de dias já fechados
+    const updatedIpaSnapshots = this.snapshotTasksBeforeScheduleRemoval(removedTasks);
 
     const removedMealIds: string[] = [];
     this.store.meals = this.store.meals.filter(m => {
@@ -3230,13 +3976,21 @@ class StorageManager {
     this.saveDirect();
 
     await this.waitBrieflyForFirestore(
-      Promise.all([
-        this.persistToFirestore('imports', target.id, target),
-        this.removeBatchFromFirestore('tasks', removedTaskIds),
-        this.removeBatchFromFirestore('meals', removedMealIds),
-        deleteDocumentsByField('tasks', 'importId', importId),
-        deleteDocumentsByField('meals', 'importId', importId),
-      ]),
+      (async () => {
+        if (updatedIpaSnapshots.length > 0) {
+          await this.persistBatchToFirestore(
+            'statistics',
+            updatedIpaSnapshots.map(s => ({ ...s, docType: 'IPA_DAY_SNAPSHOT' }))
+          );
+        }
+        await Promise.all([
+          this.persistToFirestore('imports', target.id, target),
+          this.removeBatchFromFirestore('tasks', removedTaskIds),
+          this.removeBatchFromFirestore('meals', removedMealIds),
+          deleteDocumentsByField('tasks', 'importId', importId),
+          deleteDocumentsByField('meals', 'importId', importId),
+        ]);
+      })(),
       25_000
     );
 
@@ -3268,10 +4022,12 @@ class StorageManager {
     }
 
     const wasPublished = target.status === 'PUBLICADO';
+    const removedTasks: DailyTask[] = [];
     const removedTaskIds: string[] = [];
     this.store.tasks = this.store.tasks.filter(t => {
       if (t.type === 'ADICIONAL') return true;
       if (t.importId === importId) {
+        removedTasks.push(t);
         removedTaskIds.push(t.id);
         return false;
       }
@@ -3281,11 +4037,15 @@ class StorageManager {
         targetDates.has(t.date) &&
         !activeDatesSameSource.has(t.date)
       ) {
+        removedTasks.push(t);
         removedTaskIds.push(t.id);
         return false;
       }
       return true;
     });
+
+    // Garantir que apagar uma escala antiga NUNCA altera nem apaga os pontos IPA acumulados
+    const updatedIpaSnapshots = this.snapshotTasksBeforeScheduleRemoval(removedTasks);
 
     const removedMealIds: string[] = [];
     this.store.meals = this.store.meals.filter(m => {
@@ -3318,7 +4078,15 @@ class StorageManager {
     this.saveDirect();
 
     await this.waitBrieflyForFirestore(
-      this.purgeImportFromFirestore(importId, removedTaskIds, removedMealIds),
+      (async () => {
+        if (updatedIpaSnapshots.length > 0) {
+          await this.persistBatchToFirestore(
+            'statistics',
+            updatedIpaSnapshots.map(s => ({ ...s, docType: 'IPA_DAY_SNAPSHOT' }))
+          );
+        }
+        await this.purgeImportFromFirestore(importId, removedTaskIds, removedMealIds);
+      })(),
       25_000
     );
 
@@ -3746,19 +4514,25 @@ class StorageManager {
       }
 
       // Substituir tarefas da mesma fonte nas datas importadas ou de versões substituídas, preservando ADICIONAL e outras semanas
+      const removedTasks: DailyTask[] = [];
       const removedTaskIds: string[] = [];
       this.store.tasks = this.store.tasks.filter(t => {
         if (t.type === 'ADICIONAL') return true;
         if (t.importId && supersededIds.has(t.importId)) {
+          removedTasks.push(t);
           removedTaskIds.push(t.id);
           return false;
         }
         if (t.source === importRecord.sourceType && affectedDates.has(t.date)) {
+          removedTasks.push(t);
           removedTaskIds.push(t.id);
           return false;
         }
         return true;
       });
+
+      // Preservar permanentemente o histórico IPA de todas as tarefas respondidas ou de dias fechados antes de substituir a escala
+      const updatedIpaSnapshots = this.snapshotTasksBeforeScheduleRemoval(removedTasks);
 
       const preparedTasks: DailyTask[] = [];
       for (const nt of tasks) {
@@ -3772,6 +4546,19 @@ class StorageManager {
           nt.answeredAt = prev.answeredAt;
           nt.answeredBy = prev.answeredBy;
           nt.history = [...prev.history];
+        } else {
+          const archived = this.findArchivedTaskSnapshot(
+            nt.mecanographicNumber,
+            nt.date,
+            nt.type,
+            nt.description
+          );
+          if (archived && archived.status !== 'POR_ASSINALAR') {
+            nt.status = archived.status;
+            nt.answeredAt = archived.answeredAt;
+            nt.updatedAt = archived.updatedAt || archived.answeredAt;
+            if (archived.ipaPoints && !nt.ipaPoints) nt.ipaPoints = { ...archived.ipaPoints };
+          }
         }
         preparedTasks.push(nt);
       }
@@ -3812,16 +4599,31 @@ class StorageManager {
       const newTaskIds = new Set(preparedTasks.map(t => t.id));
       const newMealIds = new Set(validMeals.map(m => m.id));
 
-      // Garantir persistência em lote e eliminação definitiva das versões anteriores no Firestore
+      // Garantir escrita sequencial segura (1. snapshots IPA -> 2. nova versão -> 3. limpeza de versões antigas excluindo os novos IDs)
       await this.waitBrieflyForFirestore(
-        Promise.all([
-          this.persistToFirestore('imports', importRecord.id, importRecord),
-          this.removeBatchFromFirestore('tasks', removedTaskIds.filter(id => !newTaskIds.has(id))),
-          this.removeBatchFromFirestore('meals', removedMealIds.filter(id => !newMealIds.has(id))),
-          this.persistBatchToFirestore('tasks', preparedTasks),
-          this.persistBatchToFirestore('meals', validMeals),
-          ...supersededIdList.map(oldId => this.purgeImportFromFirestore(oldId)),
-        ]),
+        (async () => {
+          if (updatedIpaSnapshots.length > 0) {
+            await this.persistBatchToFirestore(
+              'statistics',
+              updatedIpaSnapshots.map(s => ({ ...s, docType: 'IPA_DAY_SNAPSHOT' }))
+            );
+          }
+          await Promise.all([
+            this.persistToFirestore('imports', importRecord.id, importRecord),
+            this.persistBatchToFirestore('tasks', preparedTasks),
+            this.persistBatchToFirestore('meals', validMeals),
+          ]);
+          await Promise.all([
+            this.removeBatchFromFirestore('tasks', removedTaskIds.filter(id => !newTaskIds.has(id))),
+            this.removeBatchFromFirestore('meals', removedMealIds.filter(id => !newMealIds.has(id))),
+            ...supersededIdList.map(oldId =>
+              this.purgeImportFromFirestore(oldId, [], [], {
+                excludeTaskIds: newTaskIds,
+                excludeMealIds: newMealIds,
+              })
+            ),
+          ]);
+        })(),
         25_000
       );
 
@@ -3909,6 +4711,144 @@ class StorageManager {
     };
   }
 
+  public getIpaManualAdjustment(mecanographicNumber: string, year: string): IpaManualAdjustment | undefined {
+    return (this.store.ipaAdjustments || []).find(
+      a => a.mecanographicNumber === mecanographicNumber && a.year === year
+    );
+  }
+
+  public getIpaAdjustmentsForYear(year: string): IpaManualAdjustment[] {
+    return (this.store.ipaAdjustments || []).filter(a => a.year === year);
+  }
+
+  public async setCollaboratorIpaAdjustment(
+    collaboratorId: string,
+    year: string,
+    pointsDeltaRaw: number,
+    note: string | undefined,
+    author: Collaborator
+  ): Promise<{ success: boolean; error?: string; adjustment?: IpaManualAdjustment | null }> {
+    const target = this.store.collaborators.find(c => c.id === collaboratorId);
+    if (!target) return { success: false, error: 'Colaborador não encontrado.' };
+    if (target.role !== 'COLABORADOR') {
+      return { success: false, error: 'O ajuste IPA aplica-se apenas a colaboradores.' };
+    }
+    if (!/^\d{4}$/.test(year)) {
+      return { success: false, error: 'Ano inválido para ajuste IPA.' };
+    }
+    const parsedDelta = Number(pointsDeltaRaw);
+    if (!Number.isFinite(parsedDelta) || parsedDelta < -500 || parsedDelta > 500) {
+      return { success: false, error: 'O valor de ajuste IPA deve estar entre -500 e +500.' };
+    }
+    const pointsDelta = roundIpaMultiplied(parsedDelta);
+    const docId = `ipa-adj-${target.mecanographicNumber}-${year}`;
+    this.store.ipaAdjustments = this.store.ipaAdjustments || [];
+
+    if (pointsDelta === 0) {
+      this.store.ipaAdjustments = this.store.ipaAdjustments.filter(
+        a => !(a.mecanographicNumber === target.mecanographicNumber && a.year === year)
+      );
+      this.logAudit(
+        author.mecanographicNumber,
+        author.name,
+        'AJUSTE_IPA',
+        'IPA',
+        `Removido ajuste manual IPA (${year}) de ${target.name} (${target.mecanographicNumber}).`
+      );
+      this.saveDirect();
+      await this.waitBrieflyForFirestore(this.removeFromFirestore('statistics', docId));
+      return { success: true, adjustment: null };
+    }
+
+    const entry: IpaManualAdjustment = {
+      id: docId,
+      docType: 'IPA_ADJUSTMENT',
+      mecanographicNumber: target.mecanographicNumber,
+      year,
+      pointsDelta,
+      note: note?.trim() || undefined,
+      updatedAt: new Date().toISOString(),
+      updatedByName: author.name,
+    };
+
+    const existingIdx = this.store.ipaAdjustments.findIndex(
+      a => a.mecanographicNumber === target.mecanographicNumber && a.year === year
+    );
+    if (existingIdx >= 0) {
+      this.store.ipaAdjustments[existingIdx] = entry;
+    } else {
+      this.store.ipaAdjustments.push(entry);
+    }
+
+    this.logAudit(
+      author.mecanographicNumber,
+      author.name,
+      'AJUSTE_IPA',
+      'IPA',
+      `Ajuste manual IPA (${year}) para ${target.name} (${target.mecanographicNumber}): ${pointsDelta > 0 ? '+' : ''}${pointsDelta.toFixed(2)}${entry.note ? ` — ${entry.note}` : ''}`
+    );
+    this.saveDirect();
+    await this.waitBrieflyForFirestore(this.persistToFirestore('statistics', entry.id, entry));
+    return { success: true, adjustment: entry };
+  }
+
+  private getMergedIpaTasksForCollaboratorYear(
+    mecanographicNumber: string,
+    year: string
+  ): Array<{ date: string; task: IpaTaskSnapshot }> {
+    const yearPrefix = `${year}-`;
+    const byDate = new Map<string, IpaTaskSnapshot[]>();
+
+    // 1. Carregar histórico IPA desacoplado (permanece intacto mesmo que escalas antigas sejam apagadas)
+    for (const snap of this.store.ipaDaySnapshots || []) {
+      if (snap.mecanographicNumber !== mecanographicNumber) continue;
+      if (!snap.date.startsWith(yearPrefix) || snap.date < OFFICIAL_LAUNCH_DATE) continue;
+      const list = byDate.get(snap.date) || [];
+      for (const st of snap.tasks || []) {
+        const normDesc = this.normalizeIpaTaskDesc(st.description);
+        const idx = list.findIndex(
+          item =>
+            item.taskId === st.taskId ||
+            (item.type === st.type && this.normalizeIpaTaskDesc(item.description) === normDesc)
+        );
+        if (idx >= 0) {
+          list[idx] = this.mergeIpaTaskSnapshotEntry(list[idx], st);
+        } else {
+          list.push({ ...st });
+        }
+      }
+      byDate.set(snap.date, list);
+    }
+
+    // 2. Sobrepor tarefas ativas (garante cálculo em tempo real e correções administrativas sem duplicações)
+    for (const t of this.store.tasks || []) {
+      if (t.mecanographicNumber !== mecanographicNumber) continue;
+      if (!t.date.startsWith(yearPrefix) || t.date < OFFICIAL_LAUNCH_DATE) continue;
+      const incoming = this.toIpaTaskSnapshot(t);
+      const list = byDate.get(t.date) || [];
+      const normDesc = this.normalizeIpaTaskDesc(incoming.description);
+      const idx = list.findIndex(
+        item =>
+          item.taskId === incoming.taskId ||
+          (item.type === incoming.type && this.normalizeIpaTaskDesc(item.description) === normDesc)
+      );
+      if (idx >= 0) {
+        list[idx] = this.mergeIpaTaskSnapshotEntry(list[idx], incoming);
+      } else {
+        list.push(incoming);
+      }
+      byDate.set(t.date, list);
+    }
+
+    const flattened: Array<{ date: string; task: IpaTaskSnapshot }> = [];
+    for (const [date, tasks] of byDate.entries()) {
+      for (const task of tasks) {
+        flattened.push({ date, task });
+      }
+    }
+    return flattened;
+  }
+
   public getCollaboratorAnnualScore(
     mecanographicNumber: string,
     year: string,
@@ -3953,14 +4893,9 @@ class StorageManager {
     const yearPrefix = `${year}-`;
     const numericYear = parseInt(year, 10) || undefined;
 
-    // 4.1: Tarefas do ano a partir do início oficial (23/11/2026) — reset anual automático por prefixo YYYY-
-    const yearTasks = (this.store.tasks || []).filter(
-      t =>
-        t.mecanographicNumber === mecanographicNumber &&
-        t.date.startsWith(yearPrefix) &&
-        t.date >= OFFICIAL_LAUNCH_DATE
-    );
-    const taskTotalCount = yearTasks.length;
+    // 4.1: Tarefas do ano a partir do início oficial (23/11/2026), combinando tarefas vivas + histórico IPA desacoplado
+    const mergedYearTasks = this.getMergedIpaTasksForCollaboratorYear(mecanographicNumber, year);
+    const taskTotalCount = mergedYearTasks.length;
     let taskCompletedCount = 0;
     let taskNotDoneCount = 0;
     let taskPendingCount = 0;
@@ -3971,12 +4906,12 @@ class StorageManager {
     // 4.2: Pontos por tarefa e estado conforme Tabela IPA CSV (ou pontos personalizados definidos pelo admin)
     // Os pontos negativos de tarefas "Não Feitas" ou "Por Assinalar" são atribuídos às 02:00 do dia seguinte,
     // no momento em que os colaboradores deixam de poder alterar o estado das tarefas desse dia.
-    for (const t of yearTasks) {
+    for (const { date, task: t } of mergedYearTasks) {
       const pts = resolveTaskIpaPoints(t);
       if (t.status === 'FEITA') {
         taskCompletedCount += 1;
         taskCompletedPointsRaw += pts.done;
-      } else if (isTaskStatusLockedForCollaborator(t.date, now)) {
+      } else if (isTaskStatusLockedForCollaborator(date, now)) {
         if (t.status === 'NAO_FEITA') {
           taskNotDoneCount += 1;
           taskNotDonePointsRaw += pts.notDone;
@@ -3993,11 +4928,11 @@ class StorageManager {
     const taskPendingPoints = roundIpa(taskPendingPointsRaw);
 
     // 4.3: Se a taxa de cumprimento (dia) for de 100%, ganha +0,1 pontos por dia
-    const tasksByDay = new Map<string, DailyTask[]>();
-    for (const t of yearTasks) {
-      const list = tasksByDay.get(t.date) || [];
+    const tasksByDay = new Map<string, IpaTaskSnapshot[]>();
+    for (const { date, task: t } of mergedYearTasks) {
+      const list = tasksByDay.get(date) || [];
       list.push(t);
-      tasksByDay.set(t.date, list);
+      tasksByDay.set(date, list);
     }
     let daily100Count = 0;
     for (const dayTasks of tasksByDay.values()) {
@@ -4008,9 +4943,9 @@ class StorageManager {
     const daily100Points = roundIpa(daily100Count * 0.1);
 
     // 4.4: Taxa de cumprimento semanal superior a 95% -> +0,3 pontos (após fecho do domingo às 02:00 de segunda)
-    const tasksByWeek = new Map<string, { weekEnd: string; tasks: DailyTask[] }>();
-    for (const t of yearTasks) {
-      const wb = getWeekBoundsFromDate(t.date, numericYear);
+    const tasksByWeek = new Map<string, { weekEnd: string; tasks: IpaTaskSnapshot[] }>();
+    for (const { date, task: t } of mergedYearTasks) {
+      const wb = getWeekBoundsFromDate(date, numericYear);
       const existing = tasksByWeek.get(wb.weekStart);
       if (existing) {
         existing.tasks.push(t);
@@ -4080,7 +5015,12 @@ class StorageManager {
         : DEFAULT_IPA_LEVEL;
 
     const rawTotalPoints = roundIpa(tasksNetPoints + stockNetPoints + pdeNetPoints);
-    const totalPoints = roundIpaMultiplied(rawTotalPoints * ipaLevel * IPA_FINAL_MULTIPLIER);
+    const adjustmentPoints = roundIpaMultiplied(
+      this.getIpaManualAdjustment(mecanographicNumber, year)?.pointsDelta || 0
+    );
+    const totalPoints = roundIpaMultiplied(
+      rawTotalPoints * ipaLevel * IPA_FINAL_MULTIPLIER + adjustmentPoints
+    );
 
     return {
       year,
@@ -4112,6 +5052,7 @@ class StorageManager {
       pdeNetPoints,
       ipaLevel,
       rawTotalPoints,
+      adjustmentPoints: adjustmentPoints !== 0 ? adjustmentPoints : undefined,
       totalPoints,
     };
   }
