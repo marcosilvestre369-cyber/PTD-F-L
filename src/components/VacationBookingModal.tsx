@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import {
   VacationCollaboratorSummary,
   VacationOverviewResponse,
+  VacationPeriod,
   VacationPhaseConfig,
   VacationPhaseNumber,
 } from '../types/index.ts';
@@ -16,20 +17,30 @@ import {
   Eye,
   Clock,
   Info,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 
 interface VacationBookingModalProps {
   overview: VacationOverviewResponse;
   phase: VacationPhaseConfig;
   collaborator: VacationCollaboratorSummary;
+  editingPeriod?: VacationPeriod | null;
   isPreview?: boolean;
   isAdminBooking?: boolean;
   onChangePreviewPhase?: (phase: VacationPhaseNumber) => void;
   onChangePreviewCollaborator?: (mecanographicNumber: string) => void;
+  onChangeAdminPhase?: (phase: VacationPhaseNumber) => void;
+  onSelectEditingPeriod?: (period: VacationPeriod) => void;
   onBooked?: (nextOverview: VacationOverviewResponse) => void;
+  onDeleted?: (nextOverview: VacationOverviewResponse, deletedPeriod: VacationPeriod) => void;
   onClose: () => void | Promise<void>;
   isClosing?: boolean;
 }
+
+const MIN_VACATION_DATE = '2027-02-16';
+const MAX_VACATION_DATE = '2027-11-21';
+const PHASE1_MAX_START_DATE = '2027-11-15';
 
 const formatDatePt = (iso: string): string => {
   const parts = iso.split('-');
@@ -49,18 +60,47 @@ const addDaysIso = (iso: string, delta: number): string => {
   return dt.toISOString().split('T')[0];
 };
 
+const diffDaysIso = (startIso: string, endIso: string): number => {
+  const [sy, sm, sd] = startIso.split('-').map(Number);
+  const [ey, em, ed] = endIso.split('-').map(Number);
+  const ms = Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd);
+  return Math.round(ms / 86400000);
+};
+
+const doesPeriodOccupyQuinzena = (
+  period: Pick<VacationPeriod, 'quinzenaId' | 'startDate' | 'endDate'>,
+  quinzena: { id: string; startDate: string; endDate: string }
+): boolean => {
+  if (period.quinzenaId) {
+    return period.quinzenaId === quinzena.id;
+  }
+  if (period.startDate > quinzena.endDate || period.endDate < quinzena.startDate) {
+    return false;
+  }
+  if (period.startDate >= quinzena.startDate && period.startDate <= quinzena.endDate) {
+    return true;
+  }
+  return diffDaysIso(quinzena.startDate, period.endDate) >= 4;
+};
+
 export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
   overview,
   phase,
   collaborator,
+  editingPeriod = null,
   isPreview = false,
   isAdminBooking = false,
   onChangePreviewPhase,
   onChangePreviewCollaborator,
+  onChangeAdminPhase,
+  onSelectEditingPeriod,
   onBooked,
+  onDeleted,
   onClose,
   isClosing = false,
 }) => {
+  const isEditing = Boolean(editingPeriod);
+
   const holidayMap = useMemo(
     () => new Map(overview.holidays.map(h => [h.date, h.name])),
     [overview.holidays]
@@ -68,26 +108,58 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
 
   const restDaySet = useMemo(() => new Set(collaborator.restDays2027), [collaborator.restDays2027]);
 
+  // Excluir o período em edição das contas do próprio colaborador
+  const otherOwnPeriods = useMemo(
+    () =>
+      editingPeriod
+        ? collaborator.periods.filter(p => p.id !== editingPeriod.id)
+        : collaborator.periods,
+    [collaborator.periods, editingPeriod]
+  );
+
+  const effectiveBookedDays = useMemo(
+    () => otherOwnPeriods.reduce((acc, p) => acc + p.daysCount, 0),
+    [otherOwnPeriods]
+  );
+
+  const effectiveRemainingDays = Math.max(0, collaborator.entitledDays - effectiveBookedDays);
+  const effectiveHasSummer = useMemo(
+    () => otherOwnPeriods.some(p => p.isSummerPeriod),
+    [otherOwnPeriods]
+  );
+
   // Calcular limites de dias para a fase atual
   const { minDays, maxDays, defaultDays } = useMemo(() => {
-    const rem = Math.max(0, collaborator.remainingDays);
+    const rem = Math.max(0, effectiveRemainingDays);
     if (phase.phase === 1) {
-      return { minDays: 10, maxDays: Math.min(11, Math.max(10, rem)), defaultDays: 10 };
+      const maxP1 = Math.min(11, Math.max(10, rem));
+      const defP1 = editingPeriod
+        ? Math.min(maxP1, Math.max(10, editingPeriod.daysCount))
+        : 10;
+      return { minDays: 10, maxDays: maxP1, defaultDays: defP1 };
     }
     if (phase.phase === 2) {
       const minP2 = Math.min(7, Math.max(1, rem));
       const maxP2 = Math.min(11, Math.max(minP2, rem));
-      return { minDays: minP2, maxDays: maxP2, defaultDays: Math.min(10, maxP2) };
+      const defP2 = editingPeriod
+        ? Math.min(maxP2, Math.max(minP2, editingPeriod.daysCount))
+        : Math.min(10, maxP2);
+      return { minDays: minP2, maxDays: maxP2, defaultDays: defP2 };
     }
-    // Fase 3: marcar todos os dias restantes
+    // Fase 3: colaborador marca todos os restantes; admin pode ajustar entre 1 e restantes
     const exact = Math.max(1, rem);
+    if (isAdminBooking || isEditing) {
+      const defP3 = editingPeriod ? Math.min(exact, Math.max(1, editingPeriod.daysCount)) : exact;
+      return { minDays: 1, maxDays: exact, defaultDays: defP3 };
+    }
     return { minDays: exact, maxDays: exact, defaultDays: exact };
-  }, [phase.phase, collaborator.remainingDays]);
+  }, [phase.phase, effectiveRemainingDays, editingPeriod, isAdminBooking, isEditing]);
 
   const [selectedQuinzenaId, setSelectedQuinzenaId] = useState<string>('');
-  const [startDate, setStartDate] = useState<string>('2027-02-01');
+  const [startDate, setStartDate] = useState<string>(MIN_VACATION_DATE);
   const [requestedDays, setRequestedDays] = useState<number>(defaultDays);
   const [submitting, setSubmitting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   // Períodos de colegas do MESMO turno
@@ -100,22 +172,41 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
   );
 
   // Avaliar disponibilidade de cada quinzena para este colaborador e turno
+  // Nota: se um colaborador da quinzena anterior escolheu 11 dias e o último dia entrou
+  // no início desta quinzena, esta quinzena NÃO fica bloqueada — começa no dia útil livre seguinte.
   const quinzenaOptions = useMemo(() => {
+    const blockingPeriods = [...sameShiftPeriods, ...otherOwnPeriods];
     return overview.quinzenas.map(q => {
-      const shiftConflict = sameShiftPeriods.find(
-        p => p.startDate <= q.endDate && p.endDate >= q.startDate
-      );
-      const ownConflict = collaborator.periods.find(
-        p => p.startDate <= q.endDate && p.endDate >= q.startDate
-      );
-      const summerBlocked = q.isSummer && collaborator.hasSummerPeriod;
+      const shiftConflict = sameShiftPeriods.find(p => doesPeriodOccupyQuinzena(p, q));
+      const ownConflict = otherOwnPeriods.find(p => doesPeriodOccupyQuinzena(p, q));
+      const summerBlocked = q.isSummer && effectiveHasSummer;
+
+      // Verificar se existe transição (spillover) de um período da quinzena anterior
+      let latestSpillEnd = '';
+      for (const p of blockingPeriods) {
+        if (
+          !doesPeriodOccupyQuinzena(p, q) &&
+          p.startDate < q.startDate &&
+          p.endDate >= q.startDate
+        ) {
+          if (!latestSpillEnd || p.endDate > latestSpillEnd) {
+            latestSpillEnd = p.endDate;
+          }
+        }
+      }
+      const suggestedStartDate =
+        latestSpillEnd && addDaysIso(latestSpillEnd, 1) <= q.endDate
+          ? addDaysIso(latestSpillEnd, 1)
+          : q.startDate;
+      const hasSpillover = suggestedStartDate > q.startDate;
+
       const disabled =
         q.isEasterBlocked || Boolean(shiftConflict) || Boolean(ownConflict) || summerBlocked;
 
       let reason = '';
       if (q.isEasterBlocked) reason = 'Semana da Páscoa (bloqueada)';
       else if (summerBlocked) reason = 'Já tem 1 período no Verão (Jun–Set)';
-      else if (ownConflict) reason = 'Já marcado por si';
+      else if (ownConflict) reason = 'Já marcado por este colaborador';
       else if (shiftConflict) reason = `Ocupada (${shiftConflict.collaboratorName})`;
 
       return {
@@ -123,37 +214,74 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
         disabled,
         reason,
         conflictName: shiftConflict?.collaboratorName,
+        suggestedStartDate,
+        hasSpillover,
       };
     });
-  }, [overview.quinzenas, sameShiftPeriods, collaborator.periods, collaborator.hasSummerPeriod]);
+  }, [overview.quinzenas, sameShiftPeriods, otherOwnPeriods, effectiveHasSummer]);
 
-  // Inicializar seleção ao mudar fase ou colaborador
+  // Inicializar seleção ao mudar fase, colaborador ou período em edição
   useEffect(() => {
     setSubmitError(null);
     setRequestedDays(defaultDays);
+
+    if (editingPeriod) {
+      if (phase.usesQuinzena) {
+        const matchedQuinzena =
+          quinzenaOptions.find(q => q.id === editingPeriod.quinzenaId && !q.disabled) ||
+          quinzenaOptions.find(
+            q =>
+              !q.disabled &&
+              editingPeriod.startDate >= q.startDate &&
+              editingPeriod.startDate <= q.endDate
+          ) ||
+          quinzenaOptions.find(q => !q.disabled);
+
+        if (matchedQuinzena) {
+          setSelectedQuinzenaId(matchedQuinzena.id);
+          if (
+            editingPeriod.startDate >= matchedQuinzena.suggestedStartDate &&
+            editingPeriod.startDate <= matchedQuinzena.endDate
+          ) {
+            setStartDate(editingPeriod.startDate);
+          } else {
+            setStartDate(matchedQuinzena.suggestedStartDate);
+          }
+        } else {
+          setSelectedQuinzenaId('');
+          setStartDate(editingPeriod.startDate);
+        }
+      } else {
+        setSelectedQuinzenaId('');
+        setStartDate(editingPeriod.startDate);
+      }
+      return;
+    }
+
     if (phase.usesQuinzena) {
       const firstAvailable = quinzenaOptions.find(q => !q.disabled);
       if (firstAvailable) {
         setSelectedQuinzenaId(firstAvailable.id);
-        setStartDate(firstAvailable.startDate);
+        setStartDate(firstAvailable.suggestedStartDate);
       } else {
         setSelectedQuinzenaId('');
+        setStartDate(MIN_VACATION_DATE);
       }
     } else {
       setSelectedQuinzenaId('');
-      // Para Fase 3, sugerir uma data livre (preferencialmente a partir de 15/02/2027)
-      let candidate = '2027-02-15';
+      // Para Fase 3, sugerir uma data livre a partir de 16/02/2027
+      let candidate = MIN_VACATION_DATE;
       for (let i = 0; i < 240; i++) {
-        const d = addDaysIso('2027-02-15', i);
+        const d = addDaysIso(MIN_VACATION_DATE, i);
         if (d > '2027-11-10') break;
         const isEaster =
           d >= overview.easterBlockedRange.startDate && d <= overview.easterBlockedRange.endDate;
         const isSummer = d >= '2027-06-01' && d <= '2027-09-30';
         const hasShiftConflict = sameShiftPeriods.some(p => d >= p.startDate && d <= p.endDate);
-        const hasOwnConflict = collaborator.periods.some(p => d >= p.startDate && d <= p.endDate);
+        const hasOwnConflict = otherOwnPeriods.some(p => d >= p.startDate && d <= p.endDate);
         if (
           !isEaster &&
-          !(isSummer && collaborator.hasSummerPeriod) &&
+          !(isSummer && effectiveHasSummer) &&
           !hasShiftConflict &&
           !hasOwnConflict &&
           !restDaySet.has(d) &&
@@ -165,7 +293,7 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
       }
       setStartDate(candidate);
     }
-  }, [phase.phase, collaborator.mecanographicNumber]);
+  }, [phase.phase, collaborator.mecanographicNumber, editingPeriod?.id]);
 
   const selectedQuinzena = useMemo(
     () => quinzenaOptions.find(q => q.id === selectedQuinzenaId) || null,
@@ -180,11 +308,27 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
     if (requestedDays < 1) {
       return { valid: false, error: 'Indique pelo menos 1 dia de férias.' };
     }
-    if (phase.phase === 1 && startDate > '2027-11-15') {
-      return { valid: false, error: 'Na 1.ª Fase o início deve situar-se entre 01/02/2027 e 15/11/2027.' };
+    if (requestedDays > effectiveRemainingDays) {
+      return {
+        valid: false,
+        error: `Restam apenas ${effectiveRemainingDays} dia(s) disponíveis no direito anual (${collaborator.entitledDays} dias).`,
+      };
     }
-    if (startDate < '2027-02-01' || startDate > '2027-11-21') {
-      return { valid: false, error: 'O período deve situar-se entre 01/02/2027 e 21/11/2027.' };
+    if (startDate < MIN_VACATION_DATE) {
+      return {
+        valid: false,
+        error:
+          'A 1.ª quinzena de Fevereiro (01/02 a 15/02/2027) não está disponível. Escolha uma data a partir de 16/02/2027.',
+      };
+    }
+    if (phase.phase === 1 && startDate > PHASE1_MAX_START_DATE) {
+      return {
+        valid: false,
+        error: 'Na 1.ª Fase o início deve situar-se entre 16/02/2027 e 15/11/2027.',
+      };
+    }
+    if (startDate > MAX_VACATION_DATE) {
+      return { valid: false, error: 'O período deve situar-se entre 16/02/2027 e 21/11/2027.' };
     }
 
     const vacationDates: string[] = [];
@@ -195,7 +339,7 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
 
     while (vacationDates.length < requestedDays && steps < 55) {
       steps += 1;
-      if (cursor > '2027-11-21') {
+      if (cursor > MAX_VACATION_DATE) {
         return {
           valid: false,
           error: 'O período escolhido ultrapassa o limite de 21/11/2027. Escolha uma data mais cedo.',
@@ -207,7 +351,8 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
       ) {
         return {
           valid: false,
-          error: 'O período coincide com a Semana da Páscoa (22/03 a 28/03/2027), onde não é permitido marcar férias.',
+          error:
+            'O período coincide com a Semana da Páscoa (22/03 a 28/03/2027), onde não é permitido marcar férias.',
         };
       }
       const hName = holidayMap.get(cursor);
@@ -232,20 +377,22 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
 
     const first = vacationDates[0];
     const last = vacationDates[vacationDates.length - 1];
-    const touchesSummer = first <= '2027-09-30' && last >= '2027-06-01';
+    const touchesSummer = selectedQuinzena
+      ? selectedQuinzena.isSummer
+      : first <= '2027-09-30' && last >= '2027-06-01';
 
-    if (touchesSummer && collaborator.hasSummerPeriod) {
+    if (touchesSummer && effectiveHasSummer) {
       return {
         valid: false,
-        error: 'Já tem 1 período marcado nos meses de verão (Junho a Setembro).',
+        error: 'Já existe 1 período marcado nos meses de verão (Junho a Setembro).',
       };
     }
 
-    const ownConflict = collaborator.periods.find(p => p.startDate <= last && p.endDate >= first);
+    const ownConflict = otherOwnPeriods.find(p => p.startDate <= last && p.endDate >= first);
     if (ownConflict) {
       return {
         valid: false,
-        error: `Sobreposição com o período já marcado (${formatDateShort(ownConflict.startDate)} a ${formatDateShort(ownConflict.endDate)}).`,
+        error: `Sobreposição com outro período já marcado (${formatDateShort(ownConflict.startDate)} a ${formatDateShort(ownConflict.endDate)}).`,
       };
     }
 
@@ -270,12 +417,15 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
   }, [
     startDate,
     requestedDays,
+    effectiveRemainingDays,
+    collaborator.entitledDays,
     phase.phase,
+    selectedQuinzena,
     overview.easterBlockedRange,
     holidayMap,
     restDaySet,
-    collaborator.hasSummerPeriod,
-    collaborator.periods,
+    effectiveHasSummer,
+    otherOwnPeriods,
     collaborator.shift,
     sameShiftPeriods,
   ]);
@@ -284,7 +434,7 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
     const q = quinzenaOptions.find(item => item.id === qId);
     if (!q || q.disabled) return;
     setSelectedQuinzenaId(q.id);
-    setStartDate(q.startDate);
+    setStartDate(q.suggestedStartDate);
     setSubmitError(null);
   };
 
@@ -299,20 +449,48 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const res = await api.bookVacationPeriod({
-        collaboratorNumber: isAdminBooking ? collaborator.mecanographicNumber : undefined,
-        phase: phase.phase,
-        quinzenaId: phase.usesQuinzena ? selectedQuinzenaId || undefined : undefined,
-        startDate,
-        requestedDays,
-      });
-      if (onBooked && res.overview) {
-        onBooked(res.overview);
+      if (editingPeriod) {
+        const res = await api.updateVacationPeriod(editingPeriod.id, {
+          phase: phase.phase,
+          quinzenaId: phase.usesQuinzena ? selectedQuinzenaId || undefined : undefined,
+          startDate,
+          requestedDays,
+        });
+        if (onBooked && res.overview) {
+          onBooked(res.overview);
+        }
+      } else {
+        const res = await api.bookVacationPeriod({
+          collaboratorNumber: isAdminBooking ? collaborator.mecanographicNumber : undefined,
+          phase: phase.phase,
+          quinzenaId: phase.usesQuinzena ? selectedQuinzenaId || undefined : undefined,
+          startDate,
+          requestedDays,
+        });
+        if (onBooked && res.overview) {
+          onBooked(res.overview);
+        }
       }
     } catch (err: any) {
-      setSubmitError(err.message || 'Erro ao registar período de férias.');
+      setSubmitError(err.message || 'Erro ao guardar período de férias.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleDeleteCurrent = async () => {
+    if (!editingPeriod || deleting || submitting) return;
+    setDeleting(true);
+    setSubmitError(null);
+    try {
+      const res = await api.deleteVacationPeriod(editingPeriod.id);
+      if (onDeleted && res.overview) {
+        onDeleted(res.overview, editingPeriod);
+      }
+    } catch (err: any) {
+      setSubmitError(err.message || 'Não foi possível eliminar o período de férias.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -323,6 +501,11 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
   }, [minDays, maxDays]);
 
   const shiftLabel = collaborator.shift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde';
+
+  const usedPhasesByOtherPeriods = useMemo(
+    () => new Set(otherOwnPeriods.map(p => p.phase)),
+    [otherOwnPeriods]
+  );
 
   return (
     <div
@@ -336,7 +519,9 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
         <div className="px-5 py-4 bg-surface-container border-b border-line flex items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2 text-xs text-on-surface-muted flex-wrap">
-              <span className="font-bold text-primary">{phase.label} · Férias {overview.year}</span>
+              <span className="font-bold text-primary">
+                {phase.label} · Férias {overview.year}
+              </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
                 {formatDatePt(phase.startDate)} a {formatDatePt(phase.endDate)}
@@ -350,24 +535,33 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
                   </span>
                 </>
               )}
+              {isEditing && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-primary inline-flex items-center gap-1">
+                    <Pencil className="w-3 h-3" />
+                    Edição de Período
+                  </span>
+                </>
+              )}
             </div>
             <h2
               id="vacation-modal-title"
               className="text-base sm:text-lg font-bold text-on-surface tracking-tight"
             >
-              {isAdminBooking
+              {isEditing
+                ? `Editar Férias — ${collaborator.name}`
+                : isAdminBooking
                 ? `Marcar Férias — ${collaborator.name}`
                 : `Escolha o seu Período de Férias (${phase.label})`}
             </h2>
-            <p className="text-xs text-on-surface-muted leading-relaxed">
-              {phase.description}
-            </p>
+            <p className="text-xs text-on-surface-muted leading-relaxed">{phase.description}</p>
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            disabled={isClosing || submitting}
+            disabled={isClosing || submitting || deleting}
             className="p-1.5 rounded-lg text-on-surface-muted hover:text-on-surface hover:bg-surface-card border border-transparent hover:border-line transition-colors cursor-pointer shrink-0"
             title="Fechar"
           >
@@ -412,6 +606,64 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
           </div>
         )}
 
+        {/* Controlos de Edição / Seleção de Fase para Administrador */}
+        {!isPreview && (isEditing || isAdminBooking) && (
+          <div className="px-5 py-2.5 bg-surface-container/70 border-b border-line flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            {isEditing && collaborator.periods.length > 1 && onSelectEditingPeriod ? (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-semibold text-on-surface-muted mr-1">Período:</span>
+                {collaborator.periods.map(p => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => onSelectEditingPeriod(p)}
+                    className={`px-2.5 py-1 rounded-lg font-mono tabular-nums font-semibold transition-colors cursor-pointer ${
+                      editingPeriod?.id === p.id
+                        ? 'bg-primary text-on-primary'
+                        : 'bg-surface-card text-on-surface-muted border border-line hover:text-on-surface'
+                    }`}
+                  >
+                    {p.phase}.ª ({formatDateShort(p.startDate)}–{formatDateShort(p.endDate)})
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="text-on-surface-muted font-medium">
+                {isEditing
+                  ? `A editar ${editingPeriod!.phase}.ª Fase (${formatDateShort(editingPeriod!.startDate)} a ${formatDateShort(editingPeriod!.endDate)})`
+                  : 'Gestão administrativa de férias'}
+              </div>
+            )}
+
+            {onChangeAdminPhase && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-semibold text-on-surface-muted mr-0.5">Fase:</span>
+                {([1, 2, 3] as VacationPhaseNumber[]).map(p => {
+                  const occupied = usedPhasesByOtherPeriods.has(p);
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      disabled={occupied}
+                      onClick={() => onChangeAdminPhase(p)}
+                      title={occupied ? `A ${p}.ª Fase já tem outro período marcado` : `Selecionar ${p}.ª Fase`}
+                      className={`px-2 py-1 rounded-lg font-semibold transition-colors ${
+                        phase.phase === p
+                          ? 'bg-primary text-on-primary'
+                          : occupied
+                          ? 'bg-surface-container text-on-surface-subtle opacity-50 cursor-not-allowed'
+                          : 'bg-surface-card text-on-surface-muted border border-line hover:text-on-surface cursor-pointer'
+                      }`}
+                    >
+                      {p}.ª
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Corpo com scroll */}
         <form onSubmit={handleSubmit} className="overflow-y-auto p-5 space-y-5 flex-1">
           {/* Dados do Colaborador e Saldo */}
@@ -428,26 +680,33 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
               </div>
             </div>
             <div>
-              <div className="text-on-surface-subtle">Já Marcados</div>
+              <div className="text-on-surface-subtle">
+                {isEditing ? 'Outros Períodos' : 'Já Marcados'}
+              </div>
               <div className="font-mono tabular-nums font-bold text-base text-success-ink mt-0.5">
-                {collaborator.bookedDays} dias
+                {effectiveBookedDays} dias
               </div>
             </div>
             <div>
-              <div className="text-on-surface-subtle">Por Marcar</div>
+              <div className="text-on-surface-subtle">
+                {isEditing ? 'Disponível p/ Este' : 'Por Marcar'}
+              </div>
               <div className="font-mono tabular-nums font-bold text-base text-primary mt-0.5">
-                {collaborator.remainingDays} dias
+                {effectiveRemainingDays} dias
               </div>
             </div>
           </div>
 
           {/* Aviso se sem dias restantes */}
-          {collaborator.remainingDays <= 0 ? (
+          {effectiveRemainingDays <= 0 ? (
             <div className="p-4 rounded-xl bg-success-tint border border-success-border text-xs text-success-ink flex items-center gap-2.5">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>
-                Este colaborador já tem todos os <strong>{collaborator.entitledDays} dias</strong> de férias de {overview.year} marcados.
-                {phase.phase === 3 && ' Na 3.ª Fase, este pop-up não aparece a quem já completou os seus dias.'}
+                Este colaborador já tem todos os{' '}
+                <strong>{collaborator.entitledDays} dias</strong> de férias de {overview.year}{' '}
+                marcados.
+                {phase.phase === 3 &&
+                  ' Na 3.ª Fase, este pop-up não aparece a quem já completou os seus dias.'}
               </span>
             </div>
           ) : (
@@ -460,7 +719,7 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
                       1. Escolha a Quinzena pretendida ({shiftLabel})
                     </label>
                     <span className="text-[11px] text-on-surface-muted">
-                      {collaborator.hasSummerPeriod
+                      {effectiveHasSummer
                         ? 'Verão (Jun–Set) já utilizado'
                         : 'Máx. 1 período em Jun–Set'}
                     </span>
@@ -496,6 +755,10 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
                             <span className="text-[11px] text-danger-ink truncate">
                               {q.reason}
                             </span>
+                          ) : q.hasSpillover ? (
+                            <span className="text-[11px] text-success-ink">
+                              Disponível a partir de {formatDateShort(q.suggestedStartDate)}
+                            </span>
                           ) : (
                             <span className="text-[11px] text-success-ink">
                               Disponível no {shiftLabel.toLowerCase()}
@@ -519,8 +782,8 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
                   <input
                     type="date"
                     value={startDate}
-                    min={selectedQuinzena ? selectedQuinzena.startDate : '2027-02-01'}
-                    max={selectedQuinzena ? selectedQuinzena.endDate : '2027-11-21'}
+                    min={selectedQuinzena ? selectedQuinzena.suggestedStartDate : MIN_VACATION_DATE}
+                    max={selectedQuinzena ? selectedQuinzena.endDate : MAX_VACATION_DATE}
                     onChange={e => {
                       setStartDate(e.target.value);
                       setSubmitError(null);
@@ -529,7 +792,8 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
                     required
                   />
                   <p className="text-[11px] text-on-surface-subtle mt-1">
-                    Se o dia escolhido for folga ou feriado, a contagem inicia no primeiro dia útil seguinte.
+                    Se o dia escolhido for folga ou feriado, a contagem inicia no primeiro dia útil
+                    seguinte.
                   </p>
                 </div>
 
@@ -537,7 +801,9 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
                   <label className="block text-xs font-bold text-on-surface mb-1.5">
                     {phase.usesQuinzena
                       ? `3. Quantos dias de férias marcar? (${minDays} a ${maxDays} dias)`
-                      : `2. Dias restantes a marcar`}
+                      : isAdminBooking || isEditing
+                      ? `2. Dias úteis a marcar (1 a ${maxDays} dias)`
+                      : '2. Dias restantes a marcar'}
                   </label>
                   {dayOptions.length > 1 ? (
                     <div className="flex flex-wrap gap-1.5">
@@ -561,7 +827,8 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
                     </div>
                   ) : (
                     <div className="px-3 py-2 bg-surface-container border border-line rounded-xl text-xs font-mono tabular-nums font-bold text-on-surface">
-                      {requestedDays} {requestedDays === 1 ? 'dia útil restante' : 'dias úteis restantes'}
+                      {requestedDays}{' '}
+                      {requestedDays === 1 ? 'dia útil restante' : 'dias úteis restantes'}
                     </div>
                   )}
                   <p className="text-[11px] text-on-surface-subtle mt-1">
@@ -612,7 +879,11 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
                         Feriados saltados:{' '}
                         <strong className="font-mono tabular-nums text-on-surface">
                           {livePreview.skippedHolidays!.length > 0
-                            ? livePreview.skippedHolidays!.map(h => `${formatDateShort(h.date)} (${h.name})`).join(', ')
+                            ? livePreview
+                                .skippedHolidays!.map(
+                                  h => `${formatDateShort(h.date)} (${h.name})`
+                                )
+                                .join(', ')
                             : '0'}
                         </strong>
                       </span>
@@ -620,7 +891,7 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="font-semibold text-amber-ink">
-                            Conta como o seu período de Verão (Jun–Set)
+                            Conta como o período de Verão (Jun–Set)
                           </span>
                         </>
                       )}
@@ -639,46 +910,71 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
           )}
 
           {/* Nota do lembrete diário */}
-          {!isAdminBooking && !isPreview && (
+          {!isAdminBooking && !isEditing && !isPreview && (
             <div className="flex items-start gap-2 text-[11px] text-on-surface-subtle">
               <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span>
-                Se fechar agora sem marcar, este aviso voltará a aparecer no primeiro acesso do dia seguinte até concluir a marcação da {phase.label}.
+                Se fechar agora sem marcar, este aviso voltará a aparecer no primeiro acesso do dia
+                seguinte até concluir a marcação da {phase.label}.
               </span>
             </div>
           )}
 
           {/* Rodapé de Ações */}
-          <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5 pt-2 border-t border-line">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isClosing || submitting}
-              className="px-4 py-2 rounded-xl border border-line bg-surface-container hover:bg-surface-hover text-xs font-semibold text-on-surface transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {isPreview
-                ? 'Fechar Pré-visualização'
-                : isAdminBooking
-                ? 'Cancelar'
-                : isClosing
-                ? 'A fechar...'
-                : 'Marcar Mais Tarde'}
-            </button>
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-line">
+            <div>
+              {isEditing && !isPreview && (
+                <button
+                  type="button"
+                  onClick={handleDeleteCurrent}
+                  disabled={deleting || submitting}
+                  className="w-full sm:w-auto px-3.5 py-2 rounded-xl border border-danger-border bg-danger-tint hover:bg-danger/15 text-xs font-semibold text-danger-ink transition-colors cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{deleting ? 'A eliminar...' : 'Eliminar Período'}</span>
+                </button>
+              )}
+            </div>
 
-            {!isPreview && collaborator.remainingDays > 0 && (
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center gap-2.5">
               <button
-                type="submit"
-                disabled={submitting || !livePreview.valid}
-                className="px-5 py-2 rounded-xl bg-primary hover:bg-primary-hover disabled:bg-surface-container disabled:text-on-surface-subtle text-on-primary text-xs font-bold transition-colors cursor-pointer disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
+                type="button"
+                onClick={onClose}
+                disabled={isClosing || submitting || deleting}
+                className="px-4 py-2 rounded-xl border border-line bg-surface-container hover:bg-surface-hover text-xs font-semibold text-on-surface transition-colors cursor-pointer disabled:opacity-50"
               >
-                <Clock className="w-3.5 h-3.5" />
-                <span>
-                  {submitting
-                    ? 'A confirmar marcação...'
-                    : `Confirmar ${requestedDays} dias (${phase.label})`}
-                </span>
+                {isPreview
+                  ? 'Fechar Pré-visualização'
+                  : isAdminBooking || isEditing
+                  ? 'Cancelar'
+                  : isClosing
+                  ? 'A fechar...'
+                  : 'Marcar Mais Tarde'}
               </button>
-            )}
+
+              {!isPreview && effectiveRemainingDays > 0 && (
+                <button
+                  type="submit"
+                  disabled={submitting || deleting || !livePreview.valid}
+                  className="px-5 py-2 rounded-xl bg-primary hover:bg-primary-hover disabled:bg-surface-container disabled:text-on-surface-subtle text-on-primary text-xs font-bold transition-colors cursor-pointer disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
+                >
+                  {isEditing ? (
+                    <Pencil className="w-3.5 h-3.5" />
+                  ) : (
+                    <Clock className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {submitting
+                      ? isEditing
+                        ? 'A guardar alterações...'
+                        : 'A confirmar marcação...'
+                      : isEditing
+                      ? `Guardar Alterações (${requestedDays}d)`
+                      : `Confirmar ${requestedDays} dias (${phase.label})`}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         </form>
       </div>

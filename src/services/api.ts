@@ -781,6 +781,21 @@ export const api = {
     });
   },
 
+  async updateVacationPeriod(
+    periodId: string,
+    payload: {
+      phase: VacationPhaseNumber;
+      quinzenaId?: string;
+      startDate?: string;
+      requestedDays: number;
+    }
+  ): Promise<{ success: boolean; period: VacationPeriod; overview: VacationOverviewResponse }> {
+    return this.request(`/api/vacations/periods/${encodeURIComponent(periodId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
   async deleteVacationPeriod(
     periodId: string
   ): Promise<{ success: boolean; overview: VacationOverviewResponse }> {

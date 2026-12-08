@@ -3,16 +3,17 @@ import {
   Collaborator,
   VacationCollaboratorSummary,
   VacationOverviewResponse,
+  VacationPeriod,
   VacationPhaseNumber,
 } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { exportVacationsPdf } from '../utils/vacationPdf.ts';
 import { VacationBookingModal } from './VacationBookingModal.tsx';
 import {
-  Calendar,
   FileDown,
   Eye,
   Plus,
+  Pencil,
   Trash2,
   Sun,
   Moon,
@@ -80,8 +81,37 @@ function getDaysInMonth(year: number, month: number): number {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
+function addDaysIso(iso: string, delta: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return dt.toISOString().split('T')[0];
+}
+
+function diffDaysIso(startIso: string, endIso: string): number {
+  const [sy, sm, sd] = startIso.split('-').map(Number);
+  const [ey, em, ed] = endIso.split('-').map(Number);
+  return Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000);
+}
+
+function doesPeriodOccupyQuinzena(
+  period: Pick<VacationPeriod, 'quinzenaId' | 'startDate' | 'endDate'>,
+  quinzena: { id: string; startDate: string; endDate: string }
+): boolean {
+  if (period.quinzenaId) {
+    return period.quinzenaId === quinzena.id;
+  }
+  if (period.startDate > quinzena.endDate || period.endDate < quinzena.startDate) {
+    return false;
+  }
+  if (period.startDate >= quinzena.startDate && period.startDate <= quinzena.endDate) {
+    return true;
+  }
+  return diffDaysIso(quinzena.startDate, period.endDate) >= 4;
+}
+
 export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => {
   const isAdmin = currentUser.role === 'ADMIN';
+  const canViewPeriodsSummary = currentUser.role === 'ADMIN' || currentUser.role === 'ADMIN_2';
 
   const [overview, setOverview] = useState<VacationOverviewResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -96,12 +126,19 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
   const [savingColabId, setSavingColabId] = useState<string | null>(null);
   const [deletingPeriodId, setDeletingPeriodId] = useState<string | null>(null);
 
-  // Modais de marcação e pré-visualização
+  // Modais de marcação, edição e pré-visualização (apenas Administrador)
   const [bookingState, setBookingState] = useState<{
-    mode: 'self' | 'admin' | 'preview';
+    mode: 'admin' | 'edit' | 'preview';
     phase: VacationPhaseNumber;
     collaboratorNumber: string;
+    editingPeriodId?: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!canViewPeriodsSummary && subView === 'resumo') {
+      setSubView('mapa');
+    }
+  }, [canViewPeriodsSummary, subView]);
 
   const loadOverview = async (signal?: AbortSignal) => {
     setIsLoading(true);
@@ -222,16 +259,8 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
     return 3;
   };
 
-  const handleOpenSelfBooking = () => {
-    if (!overview || !overview.currentUserSummary || !overview.activePhase) return;
-    setBookingState({
-      mode: 'self',
-      phase: overview.activePhase.phase,
-      collaboratorNumber: overview.currentUserSummary.mecanographicNumber,
-    });
-  };
-
   const handleOpenAdminBooking = (colab: VacationCollaboratorSummary, phase?: VacationPhaseNumber) => {
+    if (!isAdmin) return;
     setBookingState({
       mode: 'admin',
       phase: phase || getNextAvailablePhaseFor(colab),
@@ -239,8 +268,28 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
     });
   };
 
+  const handleOpenAdminEditPeriod = (
+    colab: VacationCollaboratorSummary,
+    period?: VacationPeriod
+  ) => {
+    if (!isAdmin) return;
+    const mm = String(selectedMonth).padStart(2, '0');
+    const monthPrefix = `${overview?.year || 2027}-${mm}-`;
+    const targetPeriod =
+      period ||
+      colab.periods.find(p => p.vacationDates.some(d => d.startsWith(monthPrefix))) ||
+      colab.periods[0];
+    if (!targetPeriod) return;
+    setBookingState({
+      mode: 'edit',
+      phase: targetPeriod.phase,
+      collaboratorNumber: colab.mecanographicNumber,
+      editingPeriodId: targetPeriod.id,
+    });
+  };
+
   const handleOpenPreviewPopup = () => {
-    if (!overview || overview.collaborators.length === 0) return;
+    if (!isAdmin || !overview || overview.collaborators.length === 0) return;
     const defaultPhase: VacationPhaseNumber = overview.activePhase?.phase || 1;
     setBookingState({
       mode: 'preview',
@@ -279,6 +328,10 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
   const activeModalPhase = bookingState
     ? overview.phases.find(p => p.phase === bookingState.phase) || overview.phases[0]
     : null;
+  const activeEditingPeriod =
+    bookingState?.mode === 'edit' && bookingState.editingPeriodId && activeModalColab
+      ? activeModalColab.periods.find(p => p.id === bookingState.editingPeriodId) || null
+      : null;
 
   const renderMonthShiftRows = (
     shiftTitle: string,
@@ -327,15 +380,29 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                       {c.bookedDays}/{c.entitledDays}d · {c.restCycleWeek1Label}
                     </div>
                   </div>
-                  {isAdmin && c.remainingDays > 0 && c.periods.length < 3 && (
-                    <button
-                      type="button"
-                      onClick={() => handleOpenAdminBooking(c)}
-                      title={`Marcar férias para ${c.name}`}
-                      className="p-1 rounded-md text-primary hover:bg-surface-container cursor-pointer shrink-0"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
+                  {isAdmin && (
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {c.periods.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAdminEditPeriod(c)}
+                          title={`Editar períodos de férias de ${c.name}`}
+                          className="p-1 rounded-md text-on-surface-muted hover:text-primary hover:bg-surface-container cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {c.remainingDays > 0 && c.periods.length < 3 && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAdminBooking(c)}
+                          title={`Marcar férias para ${c.name}`}
+                          className="p-1 rounded-md text-primary hover:bg-surface-container cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               </td>
@@ -351,7 +418,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                 if (vacPeriod) {
                   cellClass = 'bg-success text-white font-bold';
                   cellCode = 'F';
-                  cellTitle = `${c.name} · ${formatDatePt(d.iso)} — FÉRIAS (${vacPeriod.phase}.ª Fase: ${formatDateShort(vacPeriod.startDate)} a ${formatDateShort(vacPeriod.endDate)}, ${vacPeriod.daysCount} dias)`;
+                  cellTitle = `${c.name} · ${formatDatePt(d.iso)} — FÉRIAS (${vacPeriod.phase}.ª Fase: ${formatDateShort(vacPeriod.startDate)} a ${formatDateShort(vacPeriod.endDate)}, ${vacPeriod.daysCount} dias)${isAdmin ? ' — Clique para editar' : ''}`;
                 } else if (d.holidayName) {
                   cellClass = 'bg-amber-tint text-amber-ink font-bold';
                   cellCode = 'FR';
@@ -366,6 +433,8 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                   cellTitle = `${c.name} · ${formatDatePt(d.iso)} — Folga (ciclo 6 semanas)`;
                 }
 
+                const isEditableCell = isAdmin && Boolean(vacPeriod);
+
                 return (
                   <td
                     key={d.iso}
@@ -376,11 +445,21 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                         : ''
                     }`}
                   >
-                    <div
-                      className={`h-7 min-w-[24px] rounded-[5px] flex items-center justify-center text-[10px] font-mono tabular-nums ${cellClass}`}
-                    >
-                      {cellCode}
-                    </div>
+                    {isEditableCell && vacPeriod ? (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAdminEditPeriod(c, vacPeriod)}
+                        className={`w-full h-7 min-w-[24px] rounded-[5px] flex items-center justify-center text-[10px] font-mono tabular-nums cursor-pointer hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-primary/60 transition-all ${cellClass}`}
+                      >
+                        {cellCode}
+                      </button>
+                    ) : (
+                      <div
+                        className={`h-7 min-w-[24px] rounded-[5px] flex items-center justify-center text-[10px] font-mono tabular-nums ${cellClass}`}
+                      >
+                        {cellCode}
+                      </div>
+                    )}
                   </td>
                 );
               })}
@@ -412,40 +491,27 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {overview.currentUserSummary && overview.canBookNow && !isAdmin && (
+        {isAdmin && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={handleOpenSelfBooking}
+              onClick={handleOpenPreviewPopup}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-line bg-surface-card hover:bg-surface-container text-on-surface text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Eye className="w-4 h-4 text-primary" />
+              <span>Pré-visualizar Pop-up</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => exportVacationsPdf(overview)}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Calendar className="w-4 h-4" />
-              <span>Marcar Férias ({overview.activePhase?.label})</span>
+              <FileDown className="w-4 h-4" />
+              <span>Baixar PDF Completo</span>
             </button>
-          )}
-
-          {isAdmin && (
-            <>
-              <button
-                type="button"
-                onClick={handleOpenPreviewPopup}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-line bg-surface-card hover:bg-surface-container text-on-surface text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Eye className="w-4 h-4 text-primary" />
-                <span>Pré-visualizar Pop-up</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => exportVacationsPdf(overview)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <FileDown className="w-4 h-4" />
-                <span>Baixar PDF Completo</span>
-              </button>
-            </>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Feedback de ações */}
@@ -513,10 +579,10 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
               </div>
               <p className="text-[11px] text-on-surface-muted leading-snug">
                 {p.phase === 1
-                  ? 'Quinzena (01/02 a 15/11/2027) · Mín. 10, Máx. 11 dias úteis.'
+                  ? 'Quinzena (16/02 a 15/11/2027) · Mín. 10, Máx. 11 dias úteis.'
                   : p.phase === 2
-                  ? 'Quinzena · Mín. 7, Máx. 11 dias úteis.'
-                  : 'Período livre para marcar os restantes dias em falta.'}
+                  ? 'Quinzena (a partir de 16/02/2027) · Mín. 7, Máx. 11 dias úteis.'
+                  : 'Período livre (16/02 a 21/11/2027) para marcar os restantes dias em falta.'}
               </p>
               {myPeriod && (
                 <div className="pt-1 text-[11px] font-semibold text-success-ink font-mono tabular-nums">
@@ -528,40 +594,31 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
         })}
       </div>
 
-      {/* 3. Cartão Pessoal do Colaborador Efetivo (ou aviso para Contrato) */}
+      {/* 3. Cartão Pessoal do Colaborador Efetivo (só consulta; marcação via pop-up automático) */}
       {!isAdmin && currentUser.role !== 'ADMIN_2' && (
         overview.currentUserSummary ? (
-          <div className="bg-surface-card rounded-xl border border-line p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-sm font-bold text-on-surface">
-                As Suas Férias {overview.year} · {overview.currentUserSummary.shift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde'}
-              </div>
-              <div className="text-xs text-on-surface-muted flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono tabular-nums">
-                <span>Direito: <strong className="text-on-surface">{overview.currentUserSummary.entitledDays} dias</strong></span>
-                <span aria-hidden="true">·</span>
-                <span>Marcados: <strong className="text-success-ink">{overview.currentUserSummary.bookedDays} dias</strong></span>
-                <span aria-hidden="true">·</span>
-                <span>Restam: <strong className="text-primary">{overview.currentUserSummary.remainingDays} dias</strong></span>
-                <span aria-hidden="true">·</span>
-                <span>Verão (Jun–Set): <strong className="text-on-surface">{overview.currentUserSummary.hasSummerPeriod ? 'Já marcado' : 'Disponível (máx. 1)'}</strong></span>
-              </div>
-              {!overview.canBookNow && overview.canBookReason && (
-                <div className="text-xs text-on-surface-subtle pt-0.5 flex items-center gap-1.5">
-                  <Info className="w-3.5 h-3.5 shrink-0" />
-                  <span>{overview.canBookReason}</span>
-                </div>
-              )}
+          <div className="bg-surface-card rounded-xl border border-line p-4 space-y-1.5">
+            <div className="text-sm font-bold text-on-surface">
+              As Suas Férias {overview.year} · {overview.currentUserSummary.shift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde'}
             </div>
-
-            {overview.canBookNow && (
-              <button
-                type="button"
-                onClick={handleOpenSelfBooking}
-                className="px-4 py-2 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Escolher Período ({overview.activePhase?.label})
-              </button>
-            )}
+            <div className="text-xs text-on-surface-muted flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono tabular-nums">
+              <span>Direito: <strong className="text-on-surface">{overview.currentUserSummary.entitledDays} dias</strong></span>
+              <span aria-hidden="true">·</span>
+              <span>Marcados: <strong className="text-success-ink">{overview.currentUserSummary.bookedDays} dias</strong></span>
+              <span aria-hidden="true">·</span>
+              <span>Restam: <strong className="text-primary">{overview.currentUserSummary.remainingDays} dias</strong></span>
+              <span aria-hidden="true">·</span>
+              <span>Verão (Jun–Set): <strong className="text-on-surface">{overview.currentUserSummary.hasSummerPeriod ? 'Já marcado' : 'Disponível (máx. 1)'}</strong></span>
+            </div>
+            <div className="text-xs text-on-surface-subtle pt-0.5 flex items-center gap-1.5">
+              <Info className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {overview.canBookNow
+                  ? `A ${overview.activePhase?.label} encontra-se aberta. A marcação é feita exclusivamente através do pop-up diário que surge no primeiro acesso do dia.`
+                  : overview.canBookReason ||
+                    'A marcação de férias é feita exclusivamente através do pop-up automático de cada fase.'}
+              </span>
+            </div>
           </div>
         ) : (
           <div className="bg-surface-card rounded-xl border border-line p-4 text-xs text-on-surface-muted flex items-center gap-2.5">
@@ -588,18 +645,20 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
             <Grid3X3 className="w-3.5 h-3.5" />
             <span>Mapa Mensal 2027</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setSubView('resumo')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-              subView === 'resumo'
-                ? 'bg-surface-card text-on-surface shadow-xs'
-                : 'text-on-surface-muted hover:text-on-surface'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>Períodos &amp; Direitos</span>
-          </button>
+          {canViewPeriodsSummary && (
+            <button
+              type="button"
+              onClick={() => setSubView('resumo')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                subView === 'resumo'
+                  ? 'bg-surface-card text-on-surface shadow-xs'
+                  : 'text-on-surface-muted hover:text-on-surface'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Períodos &amp; Direitos</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setSubView('anual')}
@@ -770,22 +829,39 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
             </table>
           </div>
 
-          {/* Rodapé com feriados do mês selecionado */}
-          <div className="px-4 py-3 bg-surface-container/50 border-t border-line text-xs text-on-surface-muted flex flex-wrap items-center gap-x-4 gap-y-1">
-            {monthDays.some(d => d.holidayName) ? (
-              <span>
-                <strong className="text-on-surface">Feriados em {MONTH_NAMES_PT[selectedMonth - 1]}:</strong>{' '}
-                {monthDays
-                  .filter(d => d.holidayName)
-                  .map(d => `${formatDateShort(d.iso)} (${d.holidayName})`)
-                  .join(' · ')}
-              </span>
-            ) : (
-              <span>Sem feriados nacionais oficiais em {MONTH_NAMES_PT[selectedMonth - 1]} de 2027.</span>
-            )}
-            {selectedMonth === 3 && (
-              <span className="text-danger-ink font-semibold">
-                Semana da Páscoa bloqueada: 22/03 a 28/03/2027.
+          {/* Rodapé com feriados e notas do mês selecionado */}
+          <div className="px-4 py-3 bg-surface-container/50 border-t border-line text-xs text-on-surface-muted flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              {monthDays.some(d => d.holidayName) ? (
+                <span>
+                  <strong className="text-on-surface">Feriados em {MONTH_NAMES_PT[selectedMonth - 1]}:</strong>{' '}
+                  {monthDays
+                    .filter(d => d.holidayName)
+                    .map(d => `${formatDateShort(d.iso)} (${d.holidayName})`)
+                    .join(' · ')}
+                </span>
+              ) : (
+                <span>Sem feriados nacionais oficiais em {MONTH_NAMES_PT[selectedMonth - 1]} de 2027.</span>
+              )}
+              {selectedMonth === 1 && (
+                <span className="text-on-surface-subtle">
+                  Ciclo de folgas de 2027 visível a partir de 04/01/2027.
+                </span>
+              )}
+              {selectedMonth === 2 && (
+                <span className="text-amber-ink font-semibold">
+                  1.ª quinzena de Fevereiro (01/02 a 15/02/2027) indisponível para férias.
+                </span>
+              )}
+              {selectedMonth === 3 && (
+                <span className="text-danger-ink font-semibold">
+                  Semana da Páscoa bloqueada: 22/03 a 28/03/2027.
+                </span>
+              )}
+            </div>
+            {isAdmin && (
+              <span className="text-[11px] text-primary font-medium">
+                Clique num dia de férias (F) ou no ícone de lápis para editar um período.
               </span>
             )}
           </div>
@@ -793,7 +869,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
       )}
 
       {/* ==================== VISTA 2: PERÍODOS & DIREITOS ==================== */}
-      {subView === 'resumo' && (
+      {subView === 'resumo' && canViewPeriodsSummary && (
         <div className="bg-surface-card rounded-xl border border-line overflow-hidden">
           <div className="p-4 border-b border-line flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -802,7 +878,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
               </h2>
               <p className="text-xs text-on-surface-muted">
                 {isAdmin
-                  ? 'Pode ajustar o direito de férias de cada colaborador (ex: 22 base + até 2 dias extras), marcar períodos em qualquer fase ou remover marcações.'
+                  ? 'Pode ajustar o direito de férias de cada colaborador (ex: 22 base + até 2 dias extras), marcar, editar ou remover marcações.'
                   : 'Consulta dos períodos de férias marcados por turno e dias restantes.'}
               </p>
             </div>
@@ -887,33 +963,37 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                               <span className="text-on-surface-subtle italic">Sem férias marcadas</span>
                             ) : (
                               <div className="space-y-1">
-                                {c.periods.map(p => {
-                                  const canDeleteSelf =
-                                    !isAdmin &&
-                                    p.mecanographicNumber === currentUser.mecanographicNumber &&
-                                    overview.activePhase?.phase === p.phase;
-                                  return (
-                                    <div
-                                      key={p.id}
-                                      className="flex items-center justify-between gap-2 text-[11px] bg-surface-container/60 border border-line-subtle rounded-lg px-2.5 py-1"
-                                    >
-                                      <div className="min-w-0">
-                                        <span className="font-bold text-on-surface">
-                                          {p.phase}.ª Fase:
-                                        </span>{' '}
-                                        <span className="font-mono tabular-nums text-on-surface">
-                                          {formatDatePt(p.startDate)} a {formatDatePt(p.endDate)}
-                                        </span>{' '}
-                                        <span className="font-mono tabular-nums font-semibold text-success-ink">
-                                          ({p.daysCount}d)
+                                {c.periods.map(p => (
+                                  <div
+                                    key={p.id}
+                                    className="flex items-center justify-between gap-2 text-[11px] bg-surface-container/60 border border-line-subtle rounded-lg px-2.5 py-1"
+                                  >
+                                    <div className="min-w-0">
+                                      <span className="font-bold text-on-surface">
+                                        {p.phase}.ª Fase:
+                                      </span>{' '}
+                                      <span className="font-mono tabular-nums text-on-surface">
+                                        {formatDatePt(p.startDate)} a {formatDatePt(p.endDate)}
+                                      </span>{' '}
+                                      <span className="font-mono tabular-nums font-semibold text-success-ink">
+                                        ({p.daysCount}d)
+                                      </span>
+                                      {p.isSummerPeriod && (
+                                        <span className="text-amber-ink font-semibold ml-1.5">
+                                          · Verão
                                         </span>
-                                        {p.isSummerPeriod && (
-                                          <span className="text-amber-ink font-semibold ml-1.5">
-                                            · Verão
-                                          </span>
-                                        )}
-                                      </div>
-                                      {(isAdmin || canDeleteSelf) && (
+                                      )}
+                                    </div>
+                                    {isAdmin && (
+                                      <div className="flex items-center gap-0.5 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenAdminEditPeriod(c, p)}
+                                          title="Editar período de férias"
+                                          className="p-1 rounded text-on-surface-muted hover:text-primary hover:bg-surface-container cursor-pointer"
+                                        >
+                                          <Pencil className="w-3.5 h-3.5" />
+                                        </button>
                                         <button
                                           type="button"
                                           disabled={deletingPeriodId === p.id}
@@ -924,14 +1004,14 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                                             )
                                           }
                                           title="Remover período de férias"
-                                          className="p-1 rounded text-danger-ink hover:bg-danger-tint cursor-pointer disabled:opacity-50 shrink-0"
+                                          className="p-1 rounded text-danger-ink hover:bg-danger-tint cursor-pointer disabled:opacity-50"
                                         >
                                           <Trash2 className="w-3.5 h-3.5" />
                                         </button>
-                                      )}
-                                    </div>
-                                  );
-                                })}
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
                               </div>
                             )}
                           </td>
@@ -971,10 +1051,10 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
           <div className="lg:col-span-2 bg-surface-card rounded-xl border border-line overflow-hidden">
             <div className="p-4 border-b border-line">
               <h2 className="text-sm font-bold text-on-surface">
-                Disponibilidade por Quinzena (Fev a Nov 2027)
+                Disponibilidade por Quinzena (16/02 a 15/11/2027)
               </h2>
               <p className="text-xs text-on-surface-muted">
-                Apenas 1 colaborador do Turno da Manhã e 1 do Turno da Tarde podem gozar férias em simultâneo.
+                Apenas 1 colaborador do Turno da Manhã e 1 do Turno da Tarde podem gozar férias em simultâneo. A 1.ª quinzena de Fevereiro (01/02 a 15/02) não está disponível.
               </p>
             </div>
             <div className="overflow-x-auto">
@@ -989,11 +1069,31 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                 <tbody className="divide-y divide-line-subtle">
                   {overview.quinzenas.map(q => {
                     const morningOccupants = overview.periods.filter(
-                      p => p.shift === 'MANHA' && p.startDate <= q.endDate && p.endDate >= q.startDate
+                      p => p.shift === 'MANHA' && doesPeriodOccupyQuinzena(p, q)
                     );
                     const afternoonOccupants = overview.periods.filter(
-                      p => p.shift === 'TARDE' && p.startDate <= q.endDate && p.endDate >= q.startDate
+                      p => p.shift === 'TARDE' && doesPeriodOccupyQuinzena(p, q)
                     );
+                    const getSpilloverStart = (shift: 'MANHA' | 'TARDE') => {
+                      let latestEnd = '';
+                      for (const p of overview.periods) {
+                        if (
+                          p.shift === shift &&
+                          !doesPeriodOccupyQuinzena(p, q) &&
+                          p.startDate < q.startDate &&
+                          p.endDate >= q.startDate
+                        ) {
+                          if (!latestEnd || p.endDate > latestEnd) latestEnd = p.endDate;
+                        }
+                      }
+                      if (!latestEnd) return null;
+                      const next = addDaysIso(latestEnd, 1);
+                      return next <= q.endDate ? next : null;
+                    };
+                    const morningSpillStart =
+                      morningOccupants.length === 0 ? getSpilloverStart('MANHA') : null;
+                    const afternoonSpillStart =
+                      afternoonOccupants.length === 0 ? getSpilloverStart('TARDE') : null;
 
                     return (
                       <tr
@@ -1025,7 +1125,11 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                               ))}
                             </div>
                           ) : (
-                            <span className="text-success-ink font-medium">Livre</span>
+                            <span className="text-success-ink font-medium">
+                              {morningSpillStart
+                                ? `Livre (a partir de ${formatDateShort(morningSpillStart)})`
+                                : 'Livre'}
+                            </span>
                           )}
                         </td>
                         <td className="py-2.5 px-3.5">
@@ -1045,7 +1149,11 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                               ))}
                             </div>
                           ) : (
-                            <span className="text-success-ink font-medium">Livre</span>
+                            <span className="text-success-ink font-medium">
+                              {afternoonSpillStart
+                                ? `Livre (a partir de ${formatDateShort(afternoonSpillStart)})`
+                                : 'Livre'}
+                            </span>
                           )}
                         </td>
                       </tr>
@@ -1090,14 +1198,15 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
         </div>
       )}
 
-      {/* Modal de Marcação / Pré-visualização */}
-      {bookingState && activeModalColab && activeModalPhase && (
+      {/* Modal de Marcação / Edição / Pré-visualização (apenas Administrador) */}
+      {isAdmin && bookingState && activeModalColab && activeModalPhase && (
         <VacationBookingModal
           overview={overview}
           phase={activeModalPhase}
           collaborator={activeModalColab}
+          editingPeriod={activeEditingPeriod}
           isPreview={bookingState.mode === 'preview'}
-          isAdminBooking={bookingState.mode === 'admin'}
+          isAdminBooking={bookingState.mode === 'admin' || bookingState.mode === 'edit'}
           onChangePreviewPhase={
             bookingState.mode === 'preview'
               ? nextPhase => setBookingState(prev => (prev ? { ...prev, phase: nextPhase } : null))
@@ -1109,12 +1218,38 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                   setBookingState(prev => (prev ? { ...prev, collaboratorNumber: nextNum } : null))
               : undefined
           }
+          onChangeAdminPhase={
+            bookingState.mode === 'admin' || bookingState.mode === 'edit'
+              ? nextPhase => setBookingState(prev => (prev ? { ...prev, phase: nextPhase } : null))
+              : undefined
+          }
+          onSelectEditingPeriod={
+            bookingState.mode === 'edit'
+              ? period =>
+                  setBookingState(prev =>
+                    prev
+                      ? { ...prev, phase: period.phase, editingPeriodId: period.id }
+                      : null
+                  )
+              : undefined
+          }
           onBooked={nextOverview => {
+            const wasEditing = bookingState.mode === 'edit';
             setOverview(nextOverview);
             setBookingState(null);
             setFeedback({
               success: true,
-              text: `Período de férias de ${activeModalColab.name} registado com sucesso!`,
+              text: wasEditing
+                ? `Período de férias de ${activeModalColab.name} atualizado com sucesso!`
+                : `Período de férias de ${activeModalColab.name} registado com sucesso!`,
+            });
+          }}
+          onDeleted={(nextOverview, deletedPeriod) => {
+            setOverview(nextOverview);
+            setBookingState(null);
+            setFeedback({
+              success: true,
+              text: `Período removido: ${activeModalColab.name} (${formatDateShort(deletedPeriod.startDate)}–${formatDateShort(deletedPeriod.endDate)}).`,
             });
           }}
           onClose={() => setBookingState(null)}

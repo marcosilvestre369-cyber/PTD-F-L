@@ -1213,7 +1213,30 @@ app.post('/api/vacations/periods', authenticateToken, limited(async (req, res) =
   return res.status(201).json(result);
 }, { label: 'vacations:book' }));
 
-app.delete('/api/vacations/periods/:id', authenticateToken, limited(async (req, res) => {
+app.patch('/api/vacations/periods/:id', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
+  const { phase, quinzenaId, startDate, requestedDays } = req.body as {
+    phase?: number;
+    quinzenaId?: string;
+    startDate?: string;
+    requestedDays?: number;
+  };
+  const result = await storage.updateVacationPeriod(
+    req.params.id,
+    {
+      phase: Number(phase) as 1 | 2 | 3,
+      quinzenaId,
+      startDate,
+      requestedDays: Number(requestedDays),
+    },
+    req.user!
+  );
+  if (!result.success) {
+    return res.status(400).json({ error: result.error });
+  }
+  return res.json(result);
+}, { label: 'vacations:update-period' }));
+
+app.delete('/api/vacations/periods/:id', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
   const result = await storage.deleteVacationPeriod(req.params.id, req.user!);
   if (!result.success) {
     return res.status(400).json({ error: result.error });

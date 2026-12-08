@@ -2896,7 +2896,10 @@ class StorageManager {
       updates.restCycleWeek1Index >= 0 &&
       updates.restCycleWeek1Index <= 5
     ) {
-      target.restCycleWeek1Index = updates.restCycleWeek1Index;
+      if (target.restCycleWeek1Index !== updates.restCycleWeek1Index) {
+        target.restCycleWeek1Index = updates.restCycleWeek1Index;
+        (target as any).vacationCycleManualOverride = true;
+      }
     }
     if (
       typeof updates.vacationDaysEntitlement === 'number' &&
@@ -5922,6 +5925,15 @@ class StorageManager {
         if (c.restCycleWeek1Index === undefined) {
           c.restCycleWeek1Index = def.restCycleWeek1Index;
           modified = true;
+        } else if (
+          c.mecanographicNumber === '50813' &&
+          c.restCycleWeek1Index === 3 &&
+          !(c as any).vacationCycleManualOverride
+        ) {
+          // Correção solicitada: na semana de 04/01/2027 o Henrique Sousa folga Segunda e Terça (índice 4)
+          c.restCycleWeek1Index = 4;
+          modified = true;
+          syncDocument('collaborators', c.id, c);
         }
         if (c.vacationDaysEntitlement === undefined) {
           c.vacationDaysEntitlement = def.entitledDays;
@@ -6000,6 +6012,7 @@ class StorageManager {
           `Folga semana 1: ${REST_CYCLE_SEQUENCE[idx]?.label || idx}`
         );
         target.restCycleWeek1Index = idx;
+        (target as any).vacationCycleManualOverride = true;
       }
     }
 
@@ -6338,32 +6351,124 @@ class StorageManager {
     };
   }
 
+  public async updateVacationPeriod(
+    periodId: string,
+    payload: {
+      phase: VacationPhaseNumber;
+      quinzenaId?: string;
+      startDate?: string;
+      requestedDays: number;
+    },
+    actor: Collaborator
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    period?: VacationPeriod;
+    overview?: VacationOverviewResponse;
+  }> {
+    if (actor.role !== 'ADMIN') {
+      return { success: false, error: 'Apenas o Administrador pode editar períodos de férias.' };
+    }
+
+    const idx = (this.store.vacationPeriods || []).findIndex(p => p.id === periodId);
+    if (idx < 0) {
+      return { success: false, error: 'Período de férias não encontrado.' };
+    }
+
+    const existing = this.store.vacationPeriods[idx];
+    const colab = this.store.collaborators.find(
+      c => c.mecanographicNumber === existing.mecanographicNumber && c.status === 'ATIVO'
+    );
+    if (!colab) {
+      return { success: false, error: 'Colaborador não encontrado ou inativo.' };
+    }
+
+    const phaseNum = Number(payload.phase) as VacationPhaseNumber;
+    if (phaseNum !== 1 && phaseNum !== 2 && phaseNum !== 3) {
+      return { success: false, error: 'Fase de marcação inválida (1, 2 ou 3).' };
+    }
+
+    const summary = this.buildVacationCollaboratorSummary(colab);
+    const todayDate = getLisbonDateTimeParts().dateStr;
+
+    const validation = validateVacationBooking({
+      collaborator: {
+        id: colab.id,
+        mecanographicNumber: colab.mecanographicNumber,
+        name: colab.name,
+        contractType: summary.contractType,
+        shift: summary.shift,
+        restCycleWeek1Index: summary.restCycleWeek1Index,
+        entitledDays: summary.entitledDays,
+      },
+      phase: phaseNum,
+      quinzenaId: payload.quinzenaId ? String(payload.quinzenaId).trim() : undefined,
+      startDate: payload.startDate ? String(payload.startDate).trim() : undefined,
+      requestedDays: Number(payload.requestedDays),
+      existingPeriodsAll: this.store.vacationPeriods || [],
+      excludePeriodId: periodId,
+      todayLisbonDate: todayDate,
+      isAdminOverride: true,
+    });
+
+    if (!validation.valid || !validation.computed) {
+      return { success: false, error: validation.error || 'Alteração de período de férias inválida.' };
+    }
+
+    const previousRange = `${formatDatePtShort(existing.startDate)} a ${formatDatePtShort(existing.endDate)} (${existing.daysCount}d)`;
+    const now = new Date().toISOString();
+
+    const updatedPeriod: VacationPeriod = {
+      ...existing,
+      phase: phaseNum,
+      shift: summary.shift,
+      quinzenaId: validation.computed.quinzenaId,
+      quinzenaLabel: validation.computed.quinzenaLabel,
+      startDate: validation.computed.startDate,
+      endDate: validation.computed.endDate,
+      vacationDates: validation.computed.vacationDates,
+      daysCount: validation.computed.vacationDates.length,
+      isSummerPeriod: validation.computed.isSummerPeriod,
+      updatedAt: now,
+    };
+
+    this.store.vacationPeriods[idx] = updatedPeriod;
+    this.store.vacationPeriods.sort((a, b) => a.startDate.localeCompare(b.startDate));
+
+    this.logAudit(
+      actor.mecanographicNumber,
+      actor.name,
+      'EDITAR_FERIAS',
+      'Férias',
+      `${colab.name} (${colab.mecanographicNumber}) · Fase ${phaseNum}: ${previousRange} -> ${formatDatePtShort(updatedPeriod.startDate)} a ${formatDatePtShort(updatedPeriod.endDate)} (${updatedPeriod.daysCount} dias úteis)`
+    );
+
+    this.save();
+    await this.waitBrieflyForFirestore(
+      this.persistToFirestore('statistics', updatedPeriod.id, updatedPeriod)
+    );
+
+    return {
+      success: true,
+      period: updatedPeriod,
+      overview: this.getVacationOverview(actor),
+    };
+  }
+
   public async deleteVacationPeriod(
     periodId: string,
     actor: Collaborator
   ): Promise<{ success: boolean; error?: string; overview?: VacationOverviewResponse }> {
+    if (actor.role !== 'ADMIN') {
+      return { success: false, error: 'Apenas o Administrador pode eliminar períodos de férias.' };
+    }
+
     const idx = (this.store.vacationPeriods || []).findIndex(p => p.id === periodId);
     if (idx < 0) {
       return { success: false, error: 'Período de férias não encontrado.' };
     }
 
     const period = this.store.vacationPeriods[idx];
-    const isAdmin = actor.role === 'ADMIN';
-    const todayDate = getLisbonDateTimeParts().dateStr;
-    const activePhase = getActiveVacationPhase(todayDate);
-
-    if (!isAdmin) {
-      if (period.mecanographicNumber !== actor.mecanographicNumber) {
-        return { success: false, error: 'Sem permissão para eliminar férias de outro colaborador.' };
-      }
-      if (!activePhase || activePhase.phase !== period.phase) {
-        return {
-          success: false,
-          error: 'Só pode alterar ou cancelar o período enquanto a respetiva fase estiver aberta. Contacte o Administrador.',
-        };
-      }
-    }
-
     this.store.vacationPeriods.splice(idx, 1);
 
     this.logAudit(
