@@ -17,6 +17,7 @@ import {
   Moon,
   Sprout,
   TrendingUp,
+  Palmtree,
 } from 'lucide-react';
 import brandIconImg from '../assets/images/fresh_produce_brand_icon_1796066674915.jpg';
 
@@ -28,8 +29,8 @@ interface AvailableDate {
 
 interface NavbarProps {
   currentUser: Collaborator;
-  activeTab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'admin';
-  onTabChange: (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'admin') => void;
+  activeTab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'admin';
+  onTabChange: (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'admin') => void;
   selectedDate: string;
   onDateChange: (date: string) => void;
   availableDates: AvailableDate[];
@@ -234,7 +235,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   const navItems: Array<{
-    id: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'admin';
+    id: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'admin';
     label: string;
     icon: React.ComponentType<{ className?: string }>;
     visible: boolean;
@@ -244,6 +245,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'pde', label: 'PDE', icon: Apple, visible: true },
     { id: 'relatorio', label: 'Relatórios', icon: BarChart3, visible: isAnyAdmin },
     { id: 'vendas', label: 'Vendas', icon: TrendingUp, visible: !isGestorStocksPde },
+    { id: 'ferias', label: 'Férias', icon: Palmtree, visible: !isGestorStocksPde },
     { id: 'admin', label: 'Administração', icon: ShieldCheck, visible: isAdmin },
   ];
 

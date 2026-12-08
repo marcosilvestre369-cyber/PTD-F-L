@@ -1,5 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Collaborator, Article, ImportRecord, AuditLog, Role } from '../types/index.ts';
+import {
+  Collaborator,
+  Article,
+  ImportRecord,
+  AuditLog,
+  Role,
+  ContractType,
+  VacationShift,
+} from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { formatDatePt, formatDateTimePt } from '../utils/date.ts';
 import { StatisticsAndHistoryView } from './StatisticsAndHistoryView.tsx';
@@ -28,6 +36,15 @@ import {
 } from 'lucide-react';
 
 const IPA_LEVEL_OPTIONS = [0.01, 0.02, 0.03, 0.04, 0.05] as const;
+
+const REST_CYCLE_OPTIONS: ReadonlyArray<{ index: number; label: string }> = [
+  { index: 0, label: 'Sábado e Domingo' },
+  { index: 1, label: 'Quinta e Sexta' },
+  { index: 2, label: 'Quarta e Quinta' },
+  { index: 3, label: 'Terça e Quarta' },
+  { index: 4, label: 'Segunda e Terça' },
+  { index: 5, label: 'Segunda e Domingo' },
+];
 
 function formatIpaLevel(level?: number): string {
   const val = typeof level === 'number' && Number.isFinite(level) ? level : 0.01;
@@ -165,8 +182,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
   const [newNumber, setNewNumber] = useState('');
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<Role>('COLABORADOR');
+  const [newContractType, setNewContractType] = useState<ContractType>('CONTRATO');
   const [newIpaLevel, setNewIpaLevel] = useState<number>(0.01);
   const [savingIpaColabId, setSavingIpaColabId] = useState<string | null>(null);
+  const [savingContractColabId, setSavingContractColabId] = useState<string | null>(null);
   const [colabLoading, setColabLoading] = useState(false);
   const [colabError, setColabError] = useState<string | null>(null);
   const [colabSuccess, setColabSuccess] = useState<string | null>(null);
@@ -176,6 +195,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
     name: string;
     role: Role;
     status: 'ATIVO' | 'DESATIVADO';
+    contractType: ContractType;
+    vacationShift: VacationShift;
+    restCycleWeek1Index: number;
+    vacationDaysEntitlement: number;
     ipaLevel: number;
     ipaAdjustmentYear: string;
     ipaAdjustmentInput: string;
@@ -272,12 +295,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
         newNumber.trim(),
         newName.trim(),
         newRole,
-        newRole === 'COLABORADOR' ? newIpaLevel : undefined
+        newRole === 'COLABORADOR' ? newIpaLevel : undefined,
+        newRole === 'COLABORADOR' ? { contractType: newContractType } : undefined
       );
       setColabSuccess(`Colaborador ${newName.toUpperCase()} (${newNumber.trim()}) adicionado com sucesso.`);
       setNewNumber('');
       setNewName('');
       setNewRole('COLABORADOR');
+      setNewContractType('CONTRATO');
       setNewIpaLevel(0.01);
       const updated = await api.getCollaborators();
       setCollaborators(updated);
@@ -303,6 +328,27 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
       setColabError(err.message || 'Erro ao atualizar nível IPA.');
     } finally {
       setSavingIpaColabId(null);
+    }
+  };
+
+  const handleChangeContractType = async (c: Collaborator, nextContractType: ContractType) => {
+    setColabError(null);
+    setColabSuccess(null);
+    setSavingContractColabId(c.id);
+    try {
+      const res = await api.updateCollaboratorVacationSettings(c.id, {
+        contractType: nextContractType,
+      });
+      setCollaborators(prev =>
+        prev.map(item => (item.id === c.id ? { ...item, ...res.collaborator } : item))
+      );
+      setColabSuccess(
+        `Vínculo de ${c.name} atualizado para ${nextContractType === 'EFETIVO' ? 'Efetivo' : 'Contrato'}.`
+      );
+    } catch (err: any) {
+      setColabError(err.message || 'Erro ao atualizar vínculo do colaborador.');
+    } finally {
+      setSavingContractColabId(null);
     }
   };
 
@@ -386,6 +432,16 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
       name: c.name,
       role: c.role,
       status: c.status === 'DESATIVADO' ? 'DESATIVADO' : 'ATIVO',
+      contractType: c.contractType === 'EFETIVO' ? 'EFETIVO' : 'CONTRATO',
+      vacationShift: c.vacationShift === 'TARDE' ? 'TARDE' : 'MANHA',
+      restCycleWeek1Index:
+        typeof c.restCycleWeek1Index === 'number' && c.restCycleWeek1Index >= 0 && c.restCycleWeek1Index <= 5
+          ? c.restCycleWeek1Index
+          : 0,
+      vacationDaysEntitlement:
+        typeof c.vacationDaysEntitlement === 'number' && Number.isInteger(c.vacationDaysEntitlement)
+          ? c.vacationDaysEntitlement
+          : 22,
       ipaLevel: typeof c.ipaLevel === 'number' && Number.isFinite(c.ipaLevel) ? c.ipaLevel : 0.01,
       ipaAdjustmentYear: currentYear,
       ipaAdjustmentInput: '0',
@@ -433,6 +489,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
         role: editingColab.role,
         status: editingColab.status,
         ipaLevel: editingColab.role === 'COLABORADOR' ? editingColab.ipaLevel : undefined,
+        contractType: editingColab.contractType,
+        vacationShift: editingColab.contractType === 'EFETIVO' ? editingColab.vacationShift : undefined,
+        restCycleWeek1Index:
+          editingColab.contractType === 'EFETIVO' ? editingColab.restCycleWeek1Index : undefined,
+        vacationDaysEntitlement:
+          editingColab.contractType === 'EFETIVO' ? editingColab.vacationDaysEntitlement : undefined,
       });
 
       if (editingColab.role === 'COLABORADOR') {
@@ -822,7 +884,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
               <span>Adicionar Novo Colaborador à Secção</span>
             </h2>
 
-            <form onSubmit={handleAddCollaborator} className="grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
+            <form onSubmit={handleAddCollaborator} className="grid grid-cols-1 sm:grid-cols-6 gap-3 text-xs">
               <div>
                 <label className="block font-bold text-on-surface-muted mb-1">
                   Nº Mecanográfico *
@@ -863,6 +925,26 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                   <option value="ADMIN_2">Administrador 2 (Mesmos privilégios de Administrador, exceto Administração)</option>
                   <option value="ADMIN">Administrador (Gestão Global)</option>
                 </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-on-surface-muted mb-1">
+                  Vínculo (Férias)
+                </label>
+                {newRole === 'COLABORADOR' ? (
+                  <select
+                    value={newContractType}
+                    onChange={e => setNewContractType(e.target.value as ContractType)}
+                    className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 font-semibold"
+                  >
+                    <option value="CONTRATO">Contrato</option>
+                    <option value="EFETIVO">Efetivo</option>
+                  </select>
+                ) : (
+                  <div className="w-full px-3 py-2 bg-surface-container/60 border border-line rounded-xl text-on-surface-subtle italic">
+                    Não aplicável
+                  </div>
+                )}
               </div>
 
               <div>
@@ -908,7 +990,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                   Colaboradores Registados ({collaborators.length})
                 </h3>
                 <p className="text-xs text-on-surface-muted">
-                  Administrador da secção: 56359 MARCO SILVESTRE · O nível IPA (0,01 a 0,05) aplica-se apenas a Colaboradores.
+                  Administrador da secção: 56359 MARCO SILVESTRE · Defina aqui o vínculo (Efetivo/Contrato) para marcação de férias 2027 e o nível IPA.
                 </p>
               </div>
             </div>
@@ -920,6 +1002,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                     <th className="py-2.5 px-3.5">Nº Mecanográfico</th>
                     <th className="py-2.5 px-3.5">Colaborador</th>
                     <th className="py-2.5 px-3.5">Perfil</th>
+                    <th className="py-2.5 px-3.5">Vínculo</th>
                     <th className="py-2.5 px-3.5">Nível IPA</th>
                     <th className="py-2.5 px-3.5">Estado</th>
                     <th className="py-2.5 px-3.5 text-right">Ações de Gestão</th>
@@ -929,6 +1012,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                   {collaborators.map(c => {
                     const isDeactivated = c.status === 'DESATIVADO';
                     const isColabProfile = c.role === 'COLABORADOR';
+                    const currentContract: ContractType = c.contractType === 'EFETIVO' ? 'EFETIVO' : 'CONTRATO';
                     const currentLevel =
                       typeof c.ipaLevel === 'number' && Number.isFinite(c.ipaLevel) ? c.ipaLevel : 0.01;
 
@@ -962,6 +1046,34 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                                 : 'Colaborador'}
                             </span>
                           </span>
+                        </td>
+                        <td className="py-2.5 px-3.5 whitespace-nowrap">
+                          {c.role !== 'ADMIN' ? (
+                            !isDeactivated ? (
+                              <select
+                                value={currentContract}
+                                disabled={savingContractColabId === c.id}
+                                onChange={e => handleChangeContractType(c, e.target.value as ContractType)}
+                                title="Definir se o colaborador é Efetivo ou Contrato"
+                                className={`px-2 py-1 text-xs font-semibold bg-surface-container border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer disabled:opacity-50 ${
+                                  currentContract === 'EFETIVO'
+                                    ? 'border-success-border text-success-ink'
+                                    : 'border-line text-on-surface-muted'
+                                }`}
+                              >
+                                <option value="EFETIVO">Efetivo</option>
+                                <option value="CONTRATO">Contrato</option>
+                              </select>
+                            ) : (
+                              <span className="text-on-surface-muted">
+                                {currentContract === 'EFETIVO' ? 'Efetivo' : 'Contrato'}
+                              </span>
+                            )
+                          ) : (
+                            <span className="text-[11px] text-on-surface-subtle italic">
+                              Não aplicável
+                            </span>
+                          )}
                         </td>
                         <td className="py-2.5 px-3.5 whitespace-nowrap">
                           {isColabProfile ? (
@@ -1927,6 +2039,96 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                   </select>
                 </div>
               </div>
+
+              {editingColab.role !== 'ADMIN' && (
+                <div className="p-3 bg-surface-container/60 border border-line-subtle rounded-xl space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-on-surface-muted mb-1">
+                        Vínculo Contratual
+                      </label>
+                      <select
+                        value={editingColab.contractType}
+                        onChange={e =>
+                          setEditingColab(prev =>
+                            prev ? { ...prev, contractType: e.target.value as ContractType } : null
+                          )
+                        }
+                        className="w-full px-3 py-2 bg-surface-card border border-line rounded-xl text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 font-semibold"
+                      >
+                        <option value="EFETIVO">Efetivo (Marca Férias 2027)</option>
+                        <option value="CONTRATO">Contrato</option>
+                      </select>
+                    </div>
+
+                    {editingColab.contractType === 'EFETIVO' && (
+                      <div>
+                        <label className="block font-bold text-on-surface-muted mb-1">
+                          Turno de Férias
+                        </label>
+                        <select
+                          value={editingColab.vacationShift}
+                          onChange={e =>
+                            setEditingColab(prev =>
+                              prev ? { ...prev, vacationShift: e.target.value as VacationShift } : null
+                            )
+                          }
+                          className="w-full px-3 py-2 bg-surface-card border border-line rounded-xl text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 font-semibold"
+                        >
+                          <option value="MANHA">Turno da Manhã</option>
+                          <option value="TARDE">Turno da Tarde</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  {editingColab.contractType === 'EFETIVO' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-bold text-on-surface-muted mb-1">
+                          Folgas Semana 04/01–10/01/2027
+                        </label>
+                        <select
+                          value={editingColab.restCycleWeek1Index}
+                          onChange={e =>
+                            setEditingColab(prev =>
+                              prev ? { ...prev, restCycleWeek1Index: Number(e.target.value) } : null
+                            )
+                          }
+                          className="w-full px-3 py-2 bg-surface-card border border-line rounded-xl text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 font-medium"
+                        >
+                          {REST_CYCLE_OPTIONS.map(opt => (
+                            <option key={opt.index} value={opt.index}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-on-surface-muted mb-1">
+                          Direito Férias 2027 (dias)
+                        </label>
+                        <select
+                          value={editingColab.vacationDaysEntitlement}
+                          onChange={e =>
+                            setEditingColab(prev =>
+                              prev ? { ...prev, vacationDaysEntitlement: Number(e.target.value) } : null
+                            )
+                          }
+                          className="w-full px-3 py-2 bg-surface-card border border-line rounded-xl text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono font-bold"
+                        >
+                          {[22, 23, 24, 25, 26].map(d => (
+                            <option key={d} value={d}>
+                              {d} dias {d === 22 ? '(Base)' : `(+${d - 22} extra)`}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {editingColab.role === 'COLABORADOR' && (
                 <div className="space-y-3">

@@ -1,0 +1,700 @@
+import type {
+  Collaborator,
+  ContractType,
+  VacationHoliday,
+  VacationPeriod,
+  VacationPhaseConfig,
+  VacationPhaseNumber,
+  VacationQuinzena,
+  VacationShift,
+} from '../src/types/index.ts';
+
+export const VACATION_YEAR = 2027;
+export const DEFAULT_VACATION_ENTITLEMENT = 22;
+export const MIN_VACATION_ENTITLEMENT = 15;
+export const MAX_VACATION_ENTITLEMENT = 30;
+
+// Janela permitida para férias em 2027
+export const VACATION_ALLOWED_MIN_DATE = '2027-02-01';
+export const VACATION_ALLOWED_MAX_DATE = '2027-11-21';
+export const VACATION_PHASE1_MAX_DATE = '2027-11-15';
+
+// Verão: Junho a Setembro (máximo 1 período por colaborador)
+export const SUMMER_START_DATE = '2027-06-01';
+export const SUMMER_END_DATE = '2027-09-30';
+
+// Páscoa 2027: Domingo de Páscoa = 28/03/2027 -> Semana da Páscoa bloqueada = 22/03/2027 a 28/03/2027
+export const EASTER_BLOCKED_RANGE = {
+  startDate: '2027-03-22',
+  endDate: '2027-03-28',
+  easterSunday: '2027-03-28',
+  label: 'Semana da Páscoa 2027 (22/03 a 28/03) — Marcação Bloqueada',
+};
+
+// Ciclo de 6 semanas de folgas (sempre a andar para trás):
+// 0: Sábado e Domingo
+// 1: Quinta e Sexta
+// 2: Quarta e Quinta
+// 3: Terça e Quarta
+// 4: Segunda e Terça
+// 5: Segunda e Domingo
+// ISO weekday: 1=Seg, 2=Ter, 3=Qua, 4=Qui, 5=Sex, 6=Sáb, 7=Dom
+export const REST_CYCLE_SEQUENCE: ReadonlyArray<{
+  index: number;
+  label: string;
+  shortLabel: string;
+  isoWeekdays: readonly [number, number];
+}> = [
+  { index: 0, label: 'Sábado e Domingo', shortLabel: 'Sáb/Dom', isoWeekdays: [6, 7] },
+  { index: 1, label: 'Quinta e Sexta', shortLabel: 'Qui/Sex', isoWeekdays: [4, 5] },
+  { index: 2, label: 'Quarta e Quinta', shortLabel: 'Qua/Qui', isoWeekdays: [3, 4] },
+  { index: 3, label: 'Terça e Quarta', shortLabel: 'Ter/Qua', isoWeekdays: [2, 3] },
+  { index: 4, label: 'Segunda e Terça', shortLabel: 'Seg/Ter', isoWeekdays: [1, 2] },
+  { index: 5, label: 'Segunda e Domingo', shortLabel: 'Seg/Dom', isoWeekdays: [1, 7] },
+];
+
+// Segunda-feira da primeira semana de referência (04/01/2027 a 10/01/2027)
+export const REST_CYCLE_ANCHOR_MONDAY = '2027-01-04';
+
+// Feriados oficiais nacionais de Portugal em 2027 (13 feriados)
+export const PORTUGAL_HOLIDAYS_2027: ReadonlyArray<VacationHoliday> = [
+  { date: '2027-01-01', name: 'Ano Novo' },
+  { date: '2027-03-26', name: 'Sexta-Feira Santa' },
+  { date: '2027-03-28', name: 'Domingo de Páscoa' },
+  { date: '2027-04-25', name: 'Dia da Liberdade' },
+  { date: '2027-05-01', name: 'Dia do Trabalhador' },
+  { date: '2027-05-27', name: 'Corpo de Deus' },
+  { date: '2027-06-10', name: 'Dia de Portugal, de Camões e das Comunidades Portuguesas' },
+  { date: '2027-08-15', name: 'Assunção de Nossa Senhora' },
+  { date: '2027-10-05', name: 'Implantação da República' },
+  { date: '2027-11-01', name: 'Dia de Todos os Santos' },
+  { date: '2027-12-01', name: 'Restauração da Independência' },
+  { date: '2027-12-08', name: 'Imaculada Conceição' },
+  { date: '2027-12-25', name: 'Dia de Natal' },
+];
+
+export const PORTUGAL_HOLIDAYS_2027_MAP: ReadonlyMap<string, string> = new Map(
+  PORTUGAL_HOLIDAYS_2027.map(h => [h.date, h.name])
+);
+
+// Configuração das 3 fases de marcação
+export const VACATION_PHASES_2027: ReadonlyArray<VacationPhaseConfig> = [
+  {
+    phase: 1,
+    label: '1.ª Fase',
+    startDate: '2026-12-10',
+    endDate: '2026-12-24',
+    minDays: 10,
+    maxDays: 11,
+    usesQuinzena: true,
+    allowedStartMin: '2027-02-01',
+    allowedEndMax: '2027-11-15',
+    description:
+      'Escolha uma quinzena entre 01/02/2027 e 15/11/2027 e indique entre 10 e 11 dias úteis de férias (período obrigatório mínimo de 10 dias).',
+  },
+  {
+    phase: 2,
+    label: '2.ª Fase',
+    startDate: '2026-12-26',
+    endDate: '2026-12-31',
+    minDays: 7,
+    maxDays: 11,
+    usesQuinzena: true,
+    allowedStartMin: '2027-02-01',
+    allowedEndMax: '2027-11-21',
+    description:
+      'Escolha a sua segunda quinzena e indique entre 7 e 11 dias úteis de férias.',
+  },
+  {
+    phase: 3,
+    label: '3.ª Fase',
+    startDate: '2027-01-02',
+    endDate: '2027-01-06',
+    minDays: 1,
+    maxDays: 15,
+    usesQuinzena: false,
+    allowedStartMin: '2027-02-01',
+    allowedEndMax: '2027-11-21',
+    description:
+      'Escolha um período livre entre 15/02/2027 e 21/11/2027 (ou 01/02 a 21/11) para marcar os restantes dias de férias ainda por gozar.',
+  },
+];
+
+// Definições iniciais fornecidas para os 13 colaboradores efetivos e folgas na semana 04/01/2027 - 10/01/2027
+export interface DefaultVacationProfile {
+  mecanographicNumber: string;
+  normalizedName: string;
+  contractType: ContractType;
+  shift: VacationShift;
+  restCycleWeek1Index: number;
+  entitledDays: number;
+}
+
+export const DEFAULT_EFETIVO_PROFILES: ReadonlyArray<DefaultVacationProfile> = [
+  // Turno da manhã
+  { mecanographicNumber: '338118', normalizedName: 'ALVARO SANTOS', contractType: 'EFETIVO', shift: 'MANHA', restCycleWeek1Index: 2, entitledDays: 22 }, // quarta e quinta
+  { mecanographicNumber: '35317', normalizedName: 'ANTONIO MOTA', contractType: 'EFETIVO', shift: 'MANHA', restCycleWeek1Index: 2, entitledDays: 22 }, // quarta e quinta
+  { mecanographicNumber: '4624', normalizedName: 'FERNANDO VERISSIMO', contractType: 'EFETIVO', shift: 'MANHA', restCycleWeek1Index: 0, entitledDays: 22 }, // sábado e domingo
+  { mecanographicNumber: '294114', normalizedName: 'GILBERTO LOPES', contractType: 'EFETIVO', shift: 'MANHA', restCycleWeek1Index: 1, entitledDays: 22 }, // quinta e sexta
+  { mecanographicNumber: '50813', normalizedName: 'HENRIQUE SOUSA', contractType: 'EFETIVO', shift: 'MANHA', restCycleWeek1Index: 3, entitledDays: 22 }, // terça e quarta
+  { mecanographicNumber: '109191', normalizedName: 'JOAO CARMONA', contractType: 'EFETIVO', shift: 'MANHA', restCycleWeek1Index: 3, entitledDays: 22 }, // terça e quarta
+  { mecanographicNumber: '2789', normalizedName: 'MARILIA MESQUITA', contractType: 'EFETIVO', shift: 'MANHA', restCycleWeek1Index: 1, entitledDays: 22 }, // quinta e sexta
+  { mecanographicNumber: '436450', normalizedName: 'YASMIN SILVA', contractType: 'EFETIVO', shift: 'MANHA', restCycleWeek1Index: 3, entitledDays: 22 }, // terça e quarta
+
+  // Turno da tarde
+  { mecanographicNumber: '3078', normalizedName: 'ANA DUARTE', contractType: 'EFETIVO', shift: 'TARDE', restCycleWeek1Index: 4, entitledDays: 22 }, // segunda e terça
+  { mecanographicNumber: '223241', normalizedName: 'CARLOS CHAPELAS', contractType: 'EFETIVO', shift: 'TARDE', restCycleWeek1Index: 5, entitledDays: 22 }, // segunda e domingo
+  { mecanographicNumber: '420639', normalizedName: 'DAVID ROMAO', contractType: 'EFETIVO', shift: 'TARDE', restCycleWeek1Index: 1, entitledDays: 22 }, // quinta e sexta
+  { mecanographicNumber: '410771', normalizedName: 'ERICA SOARES', contractType: 'EFETIVO', shift: 'TARDE', restCycleWeek1Index: 2, entitledDays: 22 }, // quarta e quinta
+  { mecanographicNumber: '415681', normalizedName: 'GABRYEL ALVES', contractType: 'EFETIVO', shift: 'TARDE', restCycleWeek1Index: 0, entitledDays: 22 }, // sábado e domingo
+];
+
+function normalizeNameBasic(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+export function findDefaultVacationProfile(colab: Pick<Collaborator, 'mecanographicNumber' | 'name'>): DefaultVacationProfile | undefined {
+  const num = String(colab.mecanographicNumber || '').trim();
+  const byNum = DEFAULT_EFETIVO_PROFILES.find(p => p.mecanographicNumber === num);
+  if (byNum) return byNum;
+  const normName = normalizeNameBasic(colab.name);
+  return DEFAULT_EFETIVO_PROFILES.find(p => p.normalizedName === normName);
+}
+
+export function parseIsoDateUtc(dateStr: string): Date {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d));
+}
+
+export function formatUtcDateIso(d: Date): string {
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function addDaysIso(dateStr: string, deltaDays: number): string {
+  const d = parseIsoDateUtc(dateStr);
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return formatUtcDateIso(d);
+}
+
+export function diffDaysIso(startIso: string, endIso: string): number {
+  const ms = parseIsoDateUtc(endIso).getTime() - parseIsoDateUtc(startIso).getTime();
+  return Math.round(ms / 86400000);
+}
+
+export function getIsoWeekday(dateStr: string): number {
+  const utcDay = parseIsoDateUtc(dateStr).getUTCDay();
+  return utcDay === 0 ? 7 : utcDay; // 1=Seg .. 7=Dom
+}
+
+export function getMondayOfIsoWeek(dateStr: string): string {
+  const isoDay = getIsoWeekday(dateStr);
+  return addDaysIso(dateStr, -(isoDay - 1));
+}
+
+export function isIsoDateValid(dateStr: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function getRestCycleIndexForDate(dateStr: string, week1CycleIndex: number): number {
+  const monday = getMondayOfIsoWeek(dateStr);
+  const weekOffset = Math.floor(diffDaysIso(REST_CYCLE_ANCHOR_MONDAY, monday) / 7);
+  const safeBase = ((Math.trunc(week1CycleIndex) % 6) + 6) % 6;
+  return (((safeBase + weekOffset) % 6) + 6) % 6;
+}
+
+export function isRestDayForCollaborator(dateStr: string, week1CycleIndex: number): boolean {
+  const cycleIdx = getRestCycleIndexForDate(dateStr, week1CycleIndex);
+  const isoDay = getIsoWeekday(dateStr);
+  const pair = REST_CYCLE_SEQUENCE[cycleIdx].isoWeekdays;
+  return isoDay === pair[0] || isoDay === pair[1];
+}
+
+export function isHoliday2027(dateStr: string): boolean {
+  return PORTUGAL_HOLIDAYS_2027_MAP.has(dateStr);
+}
+
+export function isEasterBlockedDate(dateStr: string): boolean {
+  return dateStr >= EASTER_BLOCKED_RANGE.startDate && dateStr <= EASTER_BLOCKED_RANGE.endDate;
+}
+
+export function isSummerDate(dateStr: string): boolean {
+  return dateStr >= SUMMER_START_DATE && dateStr <= SUMMER_END_DATE;
+}
+
+export function computeAllRestDaysForYear(year: number, week1CycleIndex: number): string[] {
+  const result: string[] = [];
+  let cursor = `${year}-01-01`;
+  const end = `${year}-12-31`;
+  while (cursor <= end) {
+    if (isRestDayForCollaborator(cursor, week1CycleIndex)) {
+      result.push(cursor);
+    }
+    cursor = addDaysIso(cursor, 1);
+  }
+  return result;
+}
+
+const MONTH_ABBR_PT = [
+  'Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun',
+  'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez',
+];
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+export function buildQuinzenas2027(): VacationQuinzena[] {
+  const list: VacationQuinzena[] = [];
+  for (let month = 2; month <= 11; month++) {
+    const mm = String(month).padStart(2, '0');
+    const lastDay = daysInMonth(VACATION_YEAR, month);
+    const isSummer = month >= 6 && month <= 9;
+
+    const q1Start = `${VACATION_YEAR}-${mm}-01`;
+    const q1End = `${VACATION_YEAR}-${mm}-15`;
+    const q1Easter =
+      q1Start <= EASTER_BLOCKED_RANGE.endDate && q1End >= EASTER_BLOCKED_RANGE.startDate;
+    list.push({
+      id: `${VACATION_YEAR}-${mm}-Q1`,
+      label: `1.ª Quinzena ${MONTH_ABBR_PT[month - 1]} (01/${mm} a 15/${mm})`,
+      month,
+      half: 1,
+      startDate: q1Start,
+      endDate: q1End,
+      isSummer,
+      isEasterBlocked: q1Easter,
+    });
+
+    // Para Novembro, a segunda quinzena só vai até 21/11/2027 (e serve sobretudo para Fase 2/3)
+    const q2EndDay = month === 11 ? 21 : lastDay;
+    const q2Start = `${VACATION_YEAR}-${mm}-16`;
+    const q2End = `${VACATION_YEAR}-${mm}-${String(q2EndDay).padStart(2, '0')}`;
+    const q2Easter =
+      q2Start <= EASTER_BLOCKED_RANGE.endDate && q2End >= EASTER_BLOCKED_RANGE.startDate;
+
+    if (month < 11) {
+      list.push({
+        id: `${VACATION_YEAR}-${mm}-Q2`,
+        label: `2.ª Quinzena ${MONTH_ABBR_PT[month - 1]} (16/${mm} a ${String(q2EndDay).padStart(2, '0')}/${mm})`,
+        month,
+        half: 2,
+        startDate: q2Start,
+        endDate: q2End,
+        isSummer,
+        isEasterBlocked: q2Easter,
+      });
+    }
+  }
+  return list;
+}
+
+export const QUINZENAS_2027: ReadonlyArray<VacationQuinzena> = buildQuinzenas2027();
+
+export function getActiveVacationPhase(todayLisbonDate: string): VacationPhaseConfig | null {
+  for (const cfg of VACATION_PHASES_2027) {
+    if (todayLisbonDate >= cfg.startDate && todayLisbonDate <= cfg.endDate) {
+      return cfg;
+    }
+  }
+  return null;
+}
+
+export function getPhaseConfig(phase: VacationPhaseNumber): VacationPhaseConfig {
+  return VACATION_PHASES_2027.find(p => p.phase === phase) || VACATION_PHASES_2027[0];
+}
+
+export function enumerateDateSpan(startDate: string, endDate: string): string[] {
+  const out: string[] = [];
+  if (!isIsoDateValid(startDate) || !isIsoDateValid(endDate) || startDate > endDate) return out;
+  let cur = startDate;
+  while (cur <= endDate) {
+    out.push(cur);
+    cur = addDaysIso(cur, 1);
+  }
+  return out;
+}
+
+/**
+ * Calcula exatamente `requestedDays` dias úteis de férias a partir de `startDate`,
+ * saltando automaticamente as folgas do colaborador e os feriados oficiais de Portugal 2027.
+ * Bloqueia se o período atravessar a Semana da Páscoa (22/03 a 28/03/2027) ou exceder o limite permitido.
+ */
+export function computeVacationDatesFromStart(params: {
+  startDate: string;
+  requestedDays: number;
+  week1CycleIndex: number;
+  maxAllowedDate: string;
+}): {
+  valid: boolean;
+  error?: string;
+  startDate?: string;
+  endDate?: string;
+  vacationDates?: string[];
+  skippedRestDays?: string[];
+  skippedHolidays?: VacationHoliday[];
+  touchesSummer?: boolean;
+} {
+  const { startDate, requestedDays, week1CycleIndex, maxAllowedDate } = params;
+
+  if (!isIsoDateValid(startDate)) {
+    return { valid: false, error: 'Data de início inválida.' };
+  }
+  if (!Number.isInteger(requestedDays) || requestedDays < 1 || requestedDays > 30) {
+    return { valid: false, error: 'Número de dias de férias inválido.' };
+  }
+  if (startDate < VACATION_ALLOWED_MIN_DATE || startDate > maxAllowedDate) {
+    return {
+      valid: false,
+      error: `A data de início tem de situar-se entre ${formatDatePtShort(VACATION_ALLOWED_MIN_DATE)} e ${formatDatePtShort(maxAllowedDate)}.`,
+    };
+  }
+
+  const vacationDates: string[] = [];
+  const skippedRestDays: string[] = [];
+  const skippedHolidays: VacationHoliday[] = [];
+
+  let cursor = startDate;
+  let safetySteps = 0;
+
+  while (vacationDates.length < requestedDays && safetySteps < 60) {
+    safetySteps += 1;
+
+    if (cursor > maxAllowedDate) {
+      return {
+        valid: false,
+        error: `O período de ${requestedDays} dias úteis ultrapassa a data limite permitida (${formatDatePtShort(maxAllowedDate)}). Escolha uma data de início mais cedo.`,
+      };
+    }
+
+    if (isEasterBlockedDate(cursor)) {
+      return {
+        valid: false,
+        error: 'Não é permitido marcar férias na Semana da Páscoa de 2027 (22/03/2027 a 28/03/2027).',
+      };
+    }
+
+    const holidayName = PORTUGAL_HOLIDAYS_2027_MAP.get(cursor);
+    const isRest = isRestDayForCollaborator(cursor, week1CycleIndex);
+
+    if (holidayName) {
+      if (vacationDates.length > 0) {
+        skippedHolidays.push({ date: cursor, name: holidayName });
+      }
+      cursor = addDaysIso(cursor, 1);
+      continue;
+    }
+
+    if (isRest) {
+      if (vacationDates.length > 0) {
+        skippedRestDays.push(cursor);
+      }
+      cursor = addDaysIso(cursor, 1);
+      continue;
+    }
+
+    vacationDates.push(cursor);
+    cursor = addDaysIso(cursor, 1);
+  }
+
+  if (vacationDates.length < requestedDays) {
+    return {
+      valid: false,
+      error: 'Não foi possível calcular todos os dias de férias solicitados dentro da janela permitida.',
+    };
+  }
+
+  const firstDay = vacationDates[0];
+  const lastDay = vacationDates[vacationDates.length - 1];
+
+  // Garantir que nenhuma data do intervalo contínuo toca na Semana da Páscoa
+  if (firstDay <= EASTER_BLOCKED_RANGE.endDate && lastDay >= EASTER_BLOCKED_RANGE.startDate) {
+    return {
+      valid: false,
+      error: 'O período selecionado coincide com a Semana da Páscoa de 2027 (22/03 a 28/03), onde nenhum colaborador pode marcar férias.',
+    };
+  }
+
+  const touchesSummer =
+    firstDay <= SUMMER_END_DATE && lastDay >= SUMMER_START_DATE;
+
+  return {
+    valid: true,
+    startDate: firstDay,
+    endDate: lastDay,
+    vacationDates,
+    skippedRestDays,
+    skippedHolidays,
+    touchesSummer,
+  };
+}
+
+export function formatDatePtShort(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+/**
+ * Verifica se dois intervalos de férias [startA..endA] e [startB..endB] se sobrepõem.
+ */
+export function doVacationSpansOverlap(
+  a: { startDate: string; endDate: string },
+  b: { startDate: string; endDate: string }
+): boolean {
+  return a.startDate <= b.endDate && a.endDate >= b.startDate;
+}
+
+/**
+ * Validação completa de uma nova marcação de férias segundo todas as regras do regulamento de 2027.
+ */
+export function validateVacationBooking(params: {
+  collaborator: {
+    id: string;
+    mecanographicNumber: string;
+    name: string;
+    contractType: ContractType;
+    shift: VacationShift;
+    restCycleWeek1Index: number;
+    entitledDays: number;
+  };
+  phase: VacationPhaseNumber;
+  quinzenaId?: string;
+  startDate?: string;
+  requestedDays: number;
+  existingPeriodsAll: VacationPeriod[];
+  todayLisbonDate: string;
+  isAdminOverride: boolean;
+}): {
+  valid: boolean;
+  error?: string;
+  computed?: {
+    startDate: string;
+    endDate: string;
+    vacationDates: string[];
+    isSummerPeriod: boolean;
+    quinzenaId?: string;
+    quinzenaLabel?: string;
+  };
+} {
+  const {
+    collaborator,
+    phase,
+    quinzenaId,
+    startDate: requestedStartDate,
+    requestedDays,
+    existingPeriodsAll,
+    todayLisbonDate,
+    isAdminOverride,
+  } = params;
+
+  if (collaborator.contractType !== 'EFETIVO') {
+    return {
+      valid: false,
+      error: 'Apenas colaboradores efetivos podem marcar períodos de férias para 2027.',
+    };
+  }
+
+  const phaseCfg = getPhaseConfig(phase);
+
+  if (!isAdminOverride) {
+    const activePhase = getActiveVacationPhase(todayLisbonDate);
+    if (!activePhase || activePhase.phase !== phase) {
+      return {
+        valid: false,
+        error: `A ${phaseCfg.label} decorre entre ${formatDatePtShort(phaseCfg.startDate)} e ${formatDatePtShort(phaseCfg.endDate)}.`,
+      };
+    }
+  }
+
+  const ownPeriods = existingPeriodsAll.filter(
+    p => p.year === VACATION_YEAR && p.mecanographicNumber === collaborator.mecanographicNumber
+  );
+
+  if (ownPeriods.length >= 3) {
+    return {
+      valid: false,
+      error: 'Cada colaborador pode dividir as férias em, no máximo, 3 períodos.',
+    };
+  }
+
+  if (ownPeriods.some(p => p.phase === phase)) {
+    return {
+      valid: false,
+      error: `Já existe um período marcado na ${phaseCfg.label} para ${collaborator.name}.`,
+    };
+  }
+
+  const bookedDays = ownPeriods.reduce((acc, p) => acc + p.daysCount, 0);
+  const remainingDays = Math.max(0, collaborator.entitledDays - bookedDays);
+
+  if (remainingDays <= 0) {
+    return {
+      valid: false,
+      error: `Todos os ${collaborator.entitledDays} dias de férias de ${collaborator.name} já se encontram marcados.`,
+    };
+  }
+
+  if (!Number.isInteger(requestedDays) || requestedDays < 1) {
+    return { valid: false, error: 'Indique um número inteiro válido de dias de férias.' };
+  }
+
+  if (requestedDays > remainingDays) {
+    return {
+      valid: false,
+      error: `Restam apenas ${remainingDays} dia(s) de férias por marcar (direito total: ${collaborator.entitledDays} dias).`,
+    };
+  }
+
+  // Regras específicas de dias por fase
+  if (phase === 1) {
+    if (requestedDays < 10 || requestedDays > 11) {
+      return {
+        valid: false,
+        error: 'Na 1.ª Fase é obrigatório marcar entre 10 e 11 dias úteis de férias.',
+      };
+    }
+  } else if (phase === 2) {
+    const minP2 = Math.min(7, remainingDays);
+    if (requestedDays < minP2 || requestedDays > 11) {
+      return {
+        valid: false,
+        error: `Na 2.ª Fase deve marcar entre ${minP2} e 11 dias úteis de férias.`,
+      };
+    }
+  } else if (phase === 3) {
+    if (requestedDays !== remainingDays) {
+      return {
+        valid: false,
+        error: `Na 3.ª Fase deve marcar todos os ${remainingDays} dias de férias restantes.`,
+      };
+    }
+    const alreadyHas10 = ownPeriods.some(p => p.daysCount >= 10);
+    if (!alreadyHas10 && requestedDays < 10) {
+      return {
+        valid: false,
+        error: 'É obrigatório que pelo menos um dos períodos tenha no mínimo 10 dias de férias.',
+      };
+    }
+  }
+
+  // Determinar quinzena e data de início
+  let resolvedQuinzena: VacationQuinzena | undefined;
+  let effectiveStartDate = requestedStartDate || '';
+
+  if (phase === 1 || phase === 2) {
+    if (quinzenaId) {
+      resolvedQuinzena = QUINZENAS_2027.find(q => q.id === quinzenaId);
+      if (!resolvedQuinzena) {
+        return { valid: false, error: 'Quinzena selecionada inválida.' };
+      }
+      if (resolvedQuinzena.isEasterBlocked) {
+        return {
+          valid: false,
+          error: 'Esta quinzena inclui a Semana da Páscoa (22/03 a 28/03/2027) e está bloqueada.',
+        };
+      }
+      if (!effectiveStartDate) {
+        effectiveStartDate = resolvedQuinzena.startDate;
+      } else if (
+        effectiveStartDate < resolvedQuinzena.startDate ||
+        effectiveStartDate > resolvedQuinzena.endDate
+      ) {
+        return {
+          valid: false,
+          error: `A data de início tem de estar dentro da quinzena escolhida (${formatDatePtShort(resolvedQuinzena.startDate)} a ${formatDatePtShort(resolvedQuinzena.endDate)}).`,
+        };
+      }
+    } else if (!effectiveStartDate) {
+      return { valid: false, error: 'Selecione uma quinzena para este período de férias.' };
+    }
+  } else {
+    if (!effectiveStartDate) {
+      return { valid: false, error: 'Selecione a data de início para marcar os restantes dias.' };
+    }
+  }
+
+  // Janela permitida para o período (em Fase 1 a quinzena começa até 15/11/2027 e o fim nunca excede 21/11/2027)
+  if (phase === 1 && effectiveStartDate > VACATION_PHASE1_MAX_DATE) {
+    return {
+      valid: false,
+      error: `Na 1.ª Fase a quinzena/data de início deve situar-se entre ${formatDatePtShort(VACATION_ALLOWED_MIN_DATE)} e ${formatDatePtShort(VACATION_PHASE1_MAX_DATE)}.`,
+    };
+  }
+  const maxAllowedDate = VACATION_ALLOWED_MAX_DATE;
+  const calc = computeVacationDatesFromStart({
+    startDate: effectiveStartDate,
+    requestedDays,
+    week1CycleIndex: collaborator.restCycleWeek1Index,
+    maxAllowedDate,
+  });
+
+  if (!calc.valid || !calc.startDate || !calc.endDate || !calc.vacationDates) {
+    return { valid: false, error: calc.error || 'Período de férias inválido.' };
+  }
+
+  // Regra de Verão (Junho a Setembro): máximo 1 período por colaborador
+  const alreadyHasSummer = ownPeriods.some(p => p.isSummerPeriod);
+  if (calc.touchesSummer && alreadyHasSummer) {
+    return {
+      valid: false,
+      error: 'Cada colaborador só pode escolher 1 período de férias nos meses de verão (Junho a Setembro).',
+    };
+  }
+
+  // Verificar sobreposição com os próprios períodos já marcados
+  const ownConflict = ownPeriods.find(p =>
+    doVacationSpansOverlap(
+      { startDate: p.startDate, endDate: p.endDate },
+      { startDate: calc.startDate!, endDate: calc.endDate! }
+    )
+  );
+  if (ownConflict) {
+    return {
+      valid: false,
+      error: `O período escolhido sobrepõe-se a outro período já marcado (${formatDatePtShort(ownConflict.startDate)} a ${formatDatePtShort(ownConflict.endDate)}).`,
+    };
+  }
+
+  // Regra de Turno: só pode ir 1 colaborador por turno de cada vez
+  const shiftConflict = existingPeriodsAll.find(
+    p =>
+      p.year === VACATION_YEAR &&
+      p.shift === collaborator.shift &&
+      p.mecanographicNumber !== collaborator.mecanographicNumber &&
+      doVacationSpansOverlap(
+        { startDate: p.startDate, endDate: p.endDate },
+        { startDate: calc.startDate!, endDate: calc.endDate! }
+      )
+  );
+
+  if (shiftConflict) {
+    const shiftLabel = collaborator.shift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde';
+    return {
+      valid: false,
+      error: `Conflito no ${shiftLabel}: ${shiftConflict.collaboratorName} já tem férias marcadas entre ${formatDatePtShort(shiftConflict.startDate)} e ${formatDatePtShort(shiftConflict.endDate)}. Só pode estar de férias 1 colaborador por turno de cada vez.`,
+    };
+  }
+
+  return {
+    valid: true,
+    computed: {
+      startDate: calc.startDate,
+      endDate: calc.endDate,
+      vacationDates: calc.vacationDates,
+      isSummerPeriod: Boolean(calc.touchesSummer),
+      quinzenaId: resolvedQuinzena?.id,
+      quinzenaLabel: resolvedQuinzena?.label,
+    },
+  };
+}

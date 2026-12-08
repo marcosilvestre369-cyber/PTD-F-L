@@ -31,11 +31,36 @@ import type {
   IpaTaskSnapshot,
   IpaDaySnapshot,
   IpaManualAdjustment,
+  ContractType,
+  VacationShift,
+  VacationPeriod,
+  VacationPopupAck,
+  VacationPhaseNumber,
+  VacationCollaboratorSummary,
+  VacationOverviewResponse,
+  VacationPopupResponse,
 } from '../src/types/index.ts';
 import {
   buildSalesDashboardSummary,
   buildCollaboratorSalesPopupData,
 } from './salesData.ts';
+import {
+  VACATION_YEAR,
+  DEFAULT_VACATION_ENTITLEMENT,
+  MIN_VACATION_ENTITLEMENT,
+  MAX_VACATION_ENTITLEMENT,
+  EASTER_BLOCKED_RANGE,
+  PORTUGAL_HOLIDAYS_2027,
+  QUINZENAS_2027,
+  REST_CYCLE_SEQUENCE,
+  VACATION_PHASES_2027,
+  findDefaultVacationProfile,
+  computeAllRestDaysForYear,
+  getActiveVacationPhase,
+  getPhaseConfig,
+  validateVacationBooking,
+  formatDatePtShort,
+} from './vacationRules.ts';
 import {
   DEFAULT_IPA_LEVEL,
   IPA_FINAL_MULTIPLIER,
@@ -213,6 +238,8 @@ interface AppStore {
   salesPopupAcks: SalesPopupAck[];
   ipaDaySnapshots: IpaDaySnapshot[];
   ipaAdjustments: IpaManualAdjustment[];
+  vacationPeriods: VacationPeriod[];
+  vacationPopupAcks: VacationPopupAck[];
   deletedImportIds?: string[];
 }
 
@@ -245,6 +272,8 @@ class StorageManager {
       salesPopupAcks: [],
       ipaDaySnapshots: [],
       ipaAdjustments: [],
+      vacationPeriods: [],
+      vacationPopupAcks: [],
       deletedImportIds: [],
     };
     this.init();
@@ -1371,6 +1400,8 @@ class StorageManager {
         this.store.salesPopupAcks = this.store.salesPopupAcks || [];
         this.store.ipaDaySnapshots = this.store.ipaDaySnapshots || [];
         this.store.ipaAdjustments = this.store.ipaAdjustments || [];
+        this.store.vacationPeriods = this.store.vacationPeriods || [];
+        this.store.vacationPopupAcks = this.store.vacationPopupAcks || [];
         this.store.deletedImportIds = this.store.deletedImportIds || [];
 
         // Requisito: Administrador Marco Silvestre não está presente nas tarefas operacionais de loja
@@ -1397,6 +1428,9 @@ class StorageManager {
             c.status = 'ATIVO';
           }
         });
+
+        // Aplicar perfis padrão de contrato (Efetivo/Contrato), turno e folgas iniciais 2027 quando não definidos
+        this.ensureDefaultCollaboratorVacationProfiles();
 
         // Normalizar estados legados de Stocks e PDE
         this.store.stocks.forEach(s => {
@@ -1439,7 +1473,7 @@ class StorageManager {
         this.save();
       } else {
         // Inicialização sem escalas, tarefas, horários de refeição ou stocks de exemplo
-        const initialCollaborators = [...INITIAL_COLLABORATORS];
+        const initialCollaborators = INITIAL_COLLABORATORS.map(c => ({ ...c }));
 
         this.store = {
           catalogVersion: CATALOG_VERSION,
@@ -1467,8 +1501,11 @@ class StorageManager {
           salesPopupAcks: [],
           ipaDaySnapshots: [],
           ipaAdjustments: [],
+          vacationPeriods: [],
+          vacationPopupAcks: [],
           deletedImportIds: [],
         };
+        this.ensureDefaultCollaboratorVacationProfiles();
         this.save();
       }
       this.isLoaded = true;
@@ -1478,7 +1515,7 @@ class StorageManager {
     } catch (err) {
       console.error('Erro ao inicializar storage:', err);
       this.store = {
-        collaborators: [...INITIAL_COLLABORATORS],
+        collaborators: INITIAL_COLLABORATORS.map(c => ({ ...c })),
         articles: [...INITIAL_ARTICLES],
         tasks: [],
         meals: [],
@@ -1491,8 +1528,11 @@ class StorageManager {
         salesPopupAcks: [],
         ipaDaySnapshots: [],
         ipaAdjustments: [],
+        vacationPeriods: [],
+        vacationPopupAcks: [],
         deletedImportIds: [],
       };
+      this.ensureDefaultCollaboratorVacationProfiles();
     }
   }
 
@@ -2050,6 +2090,50 @@ class StorageManager {
           this.store.ipaAdjustments = Array.from(adjMap.values());
         }
 
+        // 11. Férias 2027 (períodos marcados + confirmações diárias de pop-up)
+        if (remote.vacationPeriods && remote.vacationPeriods.length > 0) {
+          const vacMap = new Map(
+            (this.store.vacationPeriods || []).map(v => [v.id, v])
+          );
+          for (const rv of remote.vacationPeriods) {
+            if (!rv || !rv.id || !rv.mecanographicNumber) continue;
+            if (this.mutatedKeys.has(`statistics:${rv.id}`)) continue;
+            const local = vacMap.get(rv.id);
+            if (!local || (rv.updatedAt && (!local.updatedAt || rv.updatedAt >= local.updatedAt))) {
+              vacMap.set(rv.id, { ...rv, docType: 'VACATION_PERIOD' });
+              changed = true;
+            }
+          }
+          this.store.vacationPeriods = Array.from(vacMap.values()).sort((a, b) =>
+            a.startDate.localeCompare(b.startDate)
+          );
+        }
+
+        if (remote.vacationPopupAcks && remote.vacationPopupAcks.length > 0) {
+          const vacAckMap = new Map(
+            (this.store.vacationPopupAcks || []).map(a => [a.mecanographicNumber, a])
+          );
+          for (const ra of remote.vacationPopupAcks) {
+            if (!ra || !ra.mecanographicNumber) continue;
+            const docId = ra.id || `vac-ack-${ra.mecanographicNumber}-${VACATION_YEAR}`;
+            if (this.mutatedKeys.has(`statistics:${docId}`)) continue;
+            const local = vacAckMap.get(ra.mecanographicNumber);
+            if (!local || (ra.seenAt && (!local.seenAt || ra.seenAt >= local.seenAt))) {
+              vacAckMap.set(ra.mecanographicNumber, {
+                ...ra,
+                id: docId,
+                docType: 'VACATION_POPUP_ACK',
+              });
+              changed = true;
+            }
+          }
+          this.store.vacationPopupAcks = Array.from(vacAckMap.values());
+        }
+
+        if (this.ensureDefaultCollaboratorVacationProfiles()) {
+          changed = true;
+        }
+
         let henriqueMigrated = false;
         if (this.migrateCollaboratorNumber('56813', '50813', 'HENRIQUE SOUSA')) {
           changed = true;
@@ -2596,7 +2680,13 @@ class StorageManager {
     name: string,
     role: Role,
     author: Collaborator,
-    ipaLevelRaw?: number
+    ipaLevelRaw?: number,
+    options?: {
+      contractType?: ContractType;
+      vacationShift?: VacationShift;
+      restCycleWeek1Index?: number;
+      vacationDaysEntitlement?: number;
+    }
   ): { success: boolean; error?: string; collaborator?: Collaborator } {
     const numClean = mecanographicNumber.trim();
     if (!numClean) {
@@ -2620,12 +2710,50 @@ class StorageManager {
       resolvedIpaLevel = sanitized.value ?? DEFAULT_IPA_LEVEL;
     }
 
+    const resolvedContractType: ContractType | undefined =
+      options?.contractType === 'EFETIVO' || options?.contractType === 'CONTRATO'
+        ? options.contractType
+        : role === 'COLABORADOR'
+        ? 'CONTRATO'
+        : undefined;
+
+    const resolvedShift: VacationShift | undefined =
+      options?.vacationShift === 'MANHA' || options?.vacationShift === 'TARDE'
+        ? options.vacationShift
+        : resolvedContractType === 'EFETIVO'
+        ? 'MANHA'
+        : undefined;
+
+    const resolvedCycleIdx: number | undefined =
+      typeof options?.restCycleWeek1Index === 'number' &&
+      Number.isInteger(options.restCycleWeek1Index) &&
+      options.restCycleWeek1Index >= 0 &&
+      options.restCycleWeek1Index <= 5
+        ? options.restCycleWeek1Index
+        : resolvedContractType === 'EFETIVO'
+        ? 0
+        : undefined;
+
+    const resolvedEntitlement: number | undefined =
+      typeof options?.vacationDaysEntitlement === 'number' &&
+      Number.isInteger(options.vacationDaysEntitlement) &&
+      options.vacationDaysEntitlement >= MIN_VACATION_ENTITLEMENT &&
+      options.vacationDaysEntitlement <= MAX_VACATION_ENTITLEMENT
+        ? options.vacationDaysEntitlement
+        : resolvedContractType === 'EFETIVO'
+        ? DEFAULT_VACATION_ENTITLEMENT
+        : undefined;
+
     const newColab: Collaborator = {
       id: `colab-${numClean}-${Date.now()}`,
       mecanographicNumber: numClean,
       name: name.trim().toUpperCase(),
       role,
       status: 'ATIVO',
+      ...(resolvedContractType ? { contractType: resolvedContractType } : {}),
+      ...(resolvedShift ? { vacationShift: resolvedShift } : {}),
+      ...(resolvedCycleIdx !== undefined ? { restCycleWeek1Index: resolvedCycleIdx } : {}),
+      ...(resolvedEntitlement !== undefined ? { vacationDaysEntitlement: resolvedEntitlement } : {}),
       ...(role === 'COLABORADOR' ? { ipaLevel: resolvedIpaLevel } : {}),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -2637,7 +2765,7 @@ class StorageManager {
       author.name,
       'ADICIONAR_COLABORADOR',
       'Colaborador',
-      `Adicionado ${newColab.name} (${newColab.mecanographicNumber}) como ${newColab.role}${role === 'COLABORADOR' ? ` · Nível IPA ${resolvedIpaLevel?.toFixed(2)}` : ''}`
+      `Adicionado ${newColab.name} (${newColab.mecanographicNumber}) como ${newColab.role}${resolvedContractType ? ` · ${resolvedContractType}` : ''}${role === 'COLABORADOR' ? ` · Nível IPA ${resolvedIpaLevel?.toFixed(2)}` : ''}`
     );
     this.save();
     syncDocument('collaborators', newColab.id, newColab);
@@ -2652,6 +2780,10 @@ class StorageManager {
       role?: Role;
       status?: 'ATIVO' | 'DESATIVADO';
       ipaLevel?: number;
+      contractType?: ContractType;
+      vacationShift?: VacationShift;
+      restCycleWeek1Index?: number;
+      vacationDaysEntitlement?: number;
     },
     author: Collaborator
   ): { success: boolean; error?: string; collaborator?: Collaborator } {
@@ -2744,6 +2876,35 @@ class StorageManager {
       target.ipaLevel = nextIpaLevel;
     } else {
       delete target.ipaLevel;
+    }
+    if (updates.contractType === 'EFETIVO' || updates.contractType === 'CONTRATO') {
+      target.contractType = updates.contractType;
+      if (updates.contractType === 'EFETIVO') {
+        if (!target.vacationShift) target.vacationShift = 'MANHA';
+        if (target.restCycleWeek1Index === undefined) target.restCycleWeek1Index = 0;
+        if (target.vacationDaysEntitlement === undefined) {
+          target.vacationDaysEntitlement = DEFAULT_VACATION_ENTITLEMENT;
+        }
+      }
+    }
+    if (updates.vacationShift === 'MANHA' || updates.vacationShift === 'TARDE') {
+      target.vacationShift = updates.vacationShift;
+    }
+    if (
+      typeof updates.restCycleWeek1Index === 'number' &&
+      Number.isInteger(updates.restCycleWeek1Index) &&
+      updates.restCycleWeek1Index >= 0 &&
+      updates.restCycleWeek1Index <= 5
+    ) {
+      target.restCycleWeek1Index = updates.restCycleWeek1Index;
+    }
+    if (
+      typeof updates.vacationDaysEntitlement === 'number' &&
+      Number.isInteger(updates.vacationDaysEntitlement) &&
+      updates.vacationDaysEntitlement >= MIN_VACATION_ENTITLEMENT &&
+      updates.vacationDaysEntitlement <= MAX_VACATION_ENTITLEMENT
+    ) {
+      target.vacationDaysEntitlement = updates.vacationDaysEntitlement;
     }
     target.updatedAt = new Date().toISOString();
 
@@ -5741,6 +5902,485 @@ class StorageManager {
     this.save();
     await this.waitBrieflyForFirestore(this.persistToFirestore('statistics', ack.id, ack));
     return { success: true };
+  }
+
+  // ---------------- FÉRIAS 2027 ----------------
+
+  private ensureDefaultCollaboratorVacationProfiles(): boolean {
+    let modified = false;
+    for (const c of this.store.collaborators || []) {
+      const def = findDefaultVacationProfile(c);
+      if (def) {
+        if (c.contractType === undefined) {
+          c.contractType = def.contractType;
+          modified = true;
+        }
+        if (c.vacationShift === undefined) {
+          c.vacationShift = def.shift;
+          modified = true;
+        }
+        if (c.restCycleWeek1Index === undefined) {
+          c.restCycleWeek1Index = def.restCycleWeek1Index;
+          modified = true;
+        }
+        if (c.vacationDaysEntitlement === undefined) {
+          c.vacationDaysEntitlement = def.entitledDays;
+          modified = true;
+        }
+      } else if (c.role === 'COLABORADOR' && c.contractType === undefined) {
+        c.contractType = 'CONTRATO';
+        modified = true;
+      }
+    }
+    return modified;
+  }
+
+  public async updateCollaboratorVacationSettings(
+    id: string,
+    updates: {
+      contractType?: ContractType;
+      vacationShift?: VacationShift;
+      restCycleWeek1Index?: number;
+      vacationDaysEntitlement?: number;
+    },
+    author: Collaborator
+  ): Promise<{ success: boolean; error?: string; collaborator?: Collaborator }> {
+    const target = this.store.collaborators.find(c => c.id === id);
+    if (!target) {
+      return { success: false, error: 'Colaborador não encontrado.' };
+    }
+
+    const changes: string[] = [];
+
+    if (updates.contractType !== undefined) {
+      if (updates.contractType !== 'EFETIVO' && updates.contractType !== 'CONTRATO') {
+        return { success: false, error: 'Tipo de vínculo inválido (Efetivo ou Contrato).' };
+      }
+      if (target.contractType !== updates.contractType) {
+        changes.push(`Vínculo: ${target.contractType || '—'} -> ${updates.contractType}`);
+        target.contractType = updates.contractType;
+      }
+      if (updates.contractType === 'EFETIVO') {
+        const def = findDefaultVacationProfile(target);
+        if (!target.vacationShift) target.vacationShift = def?.shift || 'MANHA';
+        if (target.restCycleWeek1Index === undefined) {
+          target.restCycleWeek1Index = def?.restCycleWeek1Index ?? 0;
+        }
+        if (target.vacationDaysEntitlement === undefined) {
+          target.vacationDaysEntitlement = def?.entitledDays ?? DEFAULT_VACATION_ENTITLEMENT;
+        }
+      }
+    }
+
+    if (updates.vacationShift !== undefined) {
+      if (updates.vacationShift !== 'MANHA' && updates.vacationShift !== 'TARDE') {
+        return { success: false, error: 'Turno inválido (Manhã ou Tarde).' };
+      }
+      if (target.vacationShift !== updates.vacationShift) {
+        changes.push(`Turno férias: ${target.vacationShift || '—'} -> ${updates.vacationShift}`);
+        target.vacationShift = updates.vacationShift;
+        // Atualizar o turno nos períodos existentes do colaborador em 2027
+        (this.store.vacationPeriods || []).forEach(p => {
+          if (p.year === VACATION_YEAR && p.mecanographicNumber === target.mecanographicNumber) {
+            p.shift = updates.vacationShift!;
+            p.updatedAt = new Date().toISOString();
+            syncDocument('statistics', p.id, { ...p, docType: 'VACATION_PERIOD' });
+          }
+        });
+      }
+    }
+
+    if (updates.restCycleWeek1Index !== undefined) {
+      const idx = Number(updates.restCycleWeek1Index);
+      if (!Number.isInteger(idx) || idx < 0 || idx > 5) {
+        return { success: false, error: 'Ciclo de folga inicial inválido (0 a 5).' };
+      }
+      if (target.restCycleWeek1Index !== idx) {
+        changes.push(
+          `Folga semana 1: ${REST_CYCLE_SEQUENCE[idx]?.label || idx}`
+        );
+        target.restCycleWeek1Index = idx;
+      }
+    }
+
+    if (updates.vacationDaysEntitlement !== undefined) {
+      const days = Number(updates.vacationDaysEntitlement);
+      if (!Number.isInteger(days) || days < MIN_VACATION_ENTITLEMENT || days > MAX_VACATION_ENTITLEMENT) {
+        return {
+          success: false,
+          error: `Os dias de férias devem ser um número inteiro entre ${MIN_VACATION_ENTITLEMENT} e ${MAX_VACATION_ENTITLEMENT}.`,
+        };
+      }
+      const alreadyBooked = (this.store.vacationPeriods || [])
+        .filter(p => p.year === VACATION_YEAR && p.mecanographicNumber === target.mecanographicNumber)
+        .reduce((acc, p) => acc + p.daysCount, 0);
+      if (days < alreadyBooked) {
+        return {
+          success: false,
+          error: `${target.name} já tem ${alreadyBooked} dias marcados em 2027. Não pode reduzir o direito para ${days} dias sem remover primeiro um período.`,
+        };
+      }
+      if (target.vacationDaysEntitlement !== days) {
+        changes.push(`Direito férias 2027: ${target.vacationDaysEntitlement ?? DEFAULT_VACATION_ENTITLEMENT} -> ${days} dias`);
+        target.vacationDaysEntitlement = days;
+      }
+    }
+
+    target.updatedAt = new Date().toISOString();
+    if (changes.length > 0) {
+      this.logAudit(
+        author.mecanographicNumber,
+        author.name,
+        'CONFIGURAR_FERIAS_COLABORADOR',
+        'Férias',
+        `${target.name} (${target.mecanographicNumber}): ${changes.join(' · ')}`
+      );
+    }
+    this.save();
+    await this.waitBrieflyForFirestore(this.persistToFirestore('collaborators', target.id, target));
+    return { success: true, collaborator: target };
+  }
+
+  private buildVacationCollaboratorSummary(colab: Collaborator): VacationCollaboratorSummary {
+    const def = findDefaultVacationProfile(colab);
+    const shift: VacationShift = colab.vacationShift || def?.shift || 'MANHA';
+    const restCycleWeek1Index =
+      typeof colab.restCycleWeek1Index === 'number' &&
+      colab.restCycleWeek1Index >= 0 &&
+      colab.restCycleWeek1Index <= 5
+        ? colab.restCycleWeek1Index
+        : def?.restCycleWeek1Index ?? 0;
+    const entitledDays =
+      typeof colab.vacationDaysEntitlement === 'number' && Number.isInteger(colab.vacationDaysEntitlement)
+        ? colab.vacationDaysEntitlement
+        : DEFAULT_VACATION_ENTITLEMENT;
+
+    const periods = (this.store.vacationPeriods || [])
+      .filter(p => p.year === VACATION_YEAR && p.mecanographicNumber === colab.mecanographicNumber)
+      .sort((a, b) => a.phase - b.phase || a.startDate.localeCompare(b.startDate));
+
+    const bookedDays = periods.reduce((acc, p) => acc + p.daysCount, 0);
+    const remainingDays = Math.max(0, entitledDays - bookedDays);
+    const hasTenDayPeriod = periods.some(p => p.daysCount >= 10);
+    const hasSummerPeriod = periods.some(p => p.isSummerPeriod);
+
+    return {
+      id: colab.id,
+      mecanographicNumber: colab.mecanographicNumber,
+      name: colab.name,
+      role: colab.role,
+      contractType: colab.contractType || 'CONTRATO',
+      shift,
+      restCycleWeek1Index,
+      restCycleWeek1Label: REST_CYCLE_SEQUENCE[restCycleWeek1Index]?.label || 'Sábado e Domingo',
+      entitledDays,
+      bookedDays,
+      remainingDays,
+      hasTenDayPeriod,
+      hasSummerPeriod,
+      periods,
+      restDays2027: computeAllRestDaysForYear(VACATION_YEAR, restCycleWeek1Index),
+    };
+  }
+
+  public getVacationOverview(viewer: Collaborator): VacationOverviewResponse {
+    const todayDate = getLisbonDateTimeParts().dateStr;
+    const activePhase = getActiveVacationPhase(todayDate);
+
+    const effectiveCollaborators = (this.store.collaborators || [])
+      .filter(c => c.status === 'ATIVO' && c.contractType === 'EFETIVO')
+      .map(c => this.buildVacationCollaboratorSummary(c))
+      .sort((a, b) => {
+        if (a.shift !== b.shift) return a.shift === 'MANHA' ? -1 : 1;
+        return a.name.localeCompare(b.name, 'pt');
+      });
+
+    const periods = (this.store.vacationPeriods || [])
+      .filter(p => p.year === VACATION_YEAR)
+      .sort((a, b) => a.startDate.localeCompare(b.startDate));
+
+    const currentUserSummary =
+      effectiveCollaborators.find(c => c.mecanographicNumber === viewer.mecanographicNumber) || null;
+
+    let canBookNow = false;
+    let canBookReason: string | undefined = undefined;
+
+    if (viewer.role === 'ADMIN') {
+      canBookNow = true;
+    } else if (!currentUserSummary) {
+      canBookNow = false;
+      canBookReason = 'A marcação de férias para 2027 aplica-se apenas a colaboradores efetivos.';
+    } else if (!activePhase) {
+      canBookNow = false;
+      const nextPhase = VACATION_PHASES_2027.find(p => todayDate < p.startDate);
+      if (nextPhase) {
+        canBookReason = `A ${nextPhase.label} abre a ${formatDatePtShort(nextPhase.startDate)}.`;
+      } else {
+        canBookReason = 'As 3 fases de marcação de férias de 2027 encontram-se encerradas.';
+      }
+    } else if (currentUserSummary.remainingDays <= 0) {
+      canBookNow = false;
+      canBookReason = `Já tem todos os ${currentUserSummary.entitledDays} dias de férias de 2027 marcados.`;
+    } else if (currentUserSummary.periods.some(p => p.phase === activePhase.phase)) {
+      canBookNow = false;
+      canBookReason = `Já marcou o seu período da ${activePhase.label}.`;
+    } else {
+      canBookNow = true;
+    }
+
+    return {
+      year: VACATION_YEAR,
+      todayDate,
+      activePhase,
+      phases: [...VACATION_PHASES_2027],
+      holidays: [...PORTUGAL_HOLIDAYS_2027],
+      easterBlockedRange: { ...EASTER_BLOCKED_RANGE },
+      quinzenas: [...QUINZENAS_2027],
+      collaborators: effectiveCollaborators,
+      periods,
+      currentUserSummary,
+      canBookNow,
+      canBookReason,
+    };
+  }
+
+  public getVacationPopupForUser(
+    user: Collaborator,
+    previewPhase?: VacationPhaseNumber,
+    previewCollaboratorNumber?: string
+  ): VacationPopupResponse {
+    const todayDate = getLisbonDateTimeParts().dateStr;
+    const overview = this.getVacationOverview(user);
+
+    // Pré-visualização de Administrador (permite ver o pop-up de qualquer fase e qualquer colaborador efetivo)
+    if (user.role === 'ADMIN' && previewPhase) {
+      const phaseCfg = getPhaseConfig(previewPhase);
+      const targetSummary =
+        (previewCollaboratorNumber
+          ? overview.collaborators.find(c => c.mecanographicNumber === previewCollaboratorNumber)
+          : undefined) ||
+        overview.collaborators[0] ||
+        null;
+      return {
+        shouldShow: Boolean(targetSummary),
+        phase: phaseCfg,
+        todayDate,
+        collaborator: targetSummary,
+        overview,
+      };
+    }
+
+    const activePhase = overview.activePhase;
+    const summary = overview.currentUserSummary;
+
+    if (!activePhase || !summary) {
+      return { shouldShow: false, phase: activePhase, todayDate, collaborator: summary };
+    }
+
+    // Já marcou nesta fase ou não tem dias por marcar (Fase 3 só aparece a quem ainda tem dias!)
+    if (summary.remainingDays <= 0 || summary.periods.some(p => p.phase === activePhase.phase)) {
+      return { shouldShow: false, phase: activePhase, todayDate, collaborator: summary };
+    }
+
+    // Verificar se já fechou o pop-up HOJE (aparece no primeiro login de cada dia durante a fase)
+    const ack = (this.store.vacationPopupAcks || []).find(
+      a => a.year === VACATION_YEAR && a.mecanographicNumber === user.mecanographicNumber
+    );
+    const alreadyDismissedToday =
+      Boolean(ack) && ack!.phase === activePhase.phase && ack!.lastSeenDate === todayDate;
+
+    return {
+      shouldShow: !alreadyDismissedToday,
+      phase: activePhase,
+      todayDate,
+      collaborator: summary,
+      overview: !alreadyDismissedToday ? overview : undefined,
+    };
+  }
+
+  public async acknowledgeVacationPopup(
+    user: Collaborator,
+    phase: VacationPhaseNumber
+  ): Promise<{ success: boolean }> {
+    const todayDate = getLisbonDateTimeParts().dateStr;
+    const now = new Date().toISOString();
+    const docId = `vac-ack-${user.mecanographicNumber}-${VACATION_YEAR}`;
+    const ack: VacationPopupAck = {
+      id: docId,
+      docType: 'VACATION_POPUP_ACK',
+      year: VACATION_YEAR,
+      mecanographicNumber: user.mecanographicNumber,
+      phase,
+      lastSeenDate: todayDate,
+      seenAt: now,
+    };
+
+    const idx = (this.store.vacationPopupAcks || []).findIndex(
+      a => a.year === VACATION_YEAR && a.mecanographicNumber === user.mecanographicNumber
+    );
+    if (idx >= 0) {
+      this.store.vacationPopupAcks[idx] = ack;
+    } else {
+      this.store.vacationPopupAcks.push(ack);
+    }
+
+    this.save();
+    await this.waitBrieflyForFirestore(this.persistToFirestore('statistics', ack.id, ack));
+    return { success: true };
+  }
+
+  public async bookVacationPeriod(
+    payload: {
+      collaboratorNumber?: string;
+      phase: VacationPhaseNumber;
+      quinzenaId?: string;
+      startDate?: string;
+      requestedDays: number;
+    },
+    actor: Collaborator
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    period?: VacationPeriod;
+    overview?: VacationOverviewResponse;
+  }> {
+    const isAdmin = actor.role === 'ADMIN';
+    const targetNumber =
+      isAdmin && payload.collaboratorNumber
+        ? String(payload.collaboratorNumber).trim()
+        : actor.mecanographicNumber;
+
+    if (!isAdmin && targetNumber !== actor.mecanographicNumber) {
+      return { success: false, error: 'Só pode marcar férias para o seu próprio perfil.' };
+    }
+
+    const colab = this.store.collaborators.find(
+      c => c.mecanographicNumber === targetNumber && c.status === 'ATIVO'
+    );
+    if (!colab) {
+      return { success: false, error: 'Colaborador não encontrado ou inativo.' };
+    }
+
+    const phaseNum = Number(payload.phase) as VacationPhaseNumber;
+    if (phaseNum !== 1 && phaseNum !== 2 && phaseNum !== 3) {
+      return { success: false, error: 'Fase de marcação inválida (1, 2 ou 3).' };
+    }
+
+    const summary = this.buildVacationCollaboratorSummary(colab);
+    const todayDate = getLisbonDateTimeParts().dateStr;
+
+    const validation = validateVacationBooking({
+      collaborator: {
+        id: colab.id,
+        mecanographicNumber: colab.mecanographicNumber,
+        name: colab.name,
+        contractType: summary.contractType,
+        shift: summary.shift,
+        restCycleWeek1Index: summary.restCycleWeek1Index,
+        entitledDays: summary.entitledDays,
+      },
+      phase: phaseNum,
+      quinzenaId: payload.quinzenaId ? String(payload.quinzenaId).trim() : undefined,
+      startDate: payload.startDate ? String(payload.startDate).trim() : undefined,
+      requestedDays: Number(payload.requestedDays),
+      existingPeriodsAll: this.store.vacationPeriods || [],
+      todayLisbonDate: todayDate,
+      isAdminOverride: isAdmin,
+    });
+
+    if (!validation.valid || !validation.computed) {
+      return { success: false, error: validation.error || 'Marcação de férias inválida.' };
+    }
+
+    const now = new Date().toISOString();
+    const newPeriod: VacationPeriod = {
+      id: `vac-period-${colab.mecanographicNumber}-${VACATION_YEAR}-p${phaseNum}-${Date.now()}`,
+      docType: 'VACATION_PERIOD',
+      year: VACATION_YEAR,
+      phase: phaseNum,
+      collaboratorId: colab.id,
+      mecanographicNumber: colab.mecanographicNumber,
+      collaboratorName: colab.name,
+      shift: summary.shift,
+      quinzenaId: validation.computed.quinzenaId,
+      quinzenaLabel: validation.computed.quinzenaLabel,
+      startDate: validation.computed.startDate,
+      endDate: validation.computed.endDate,
+      vacationDates: validation.computed.vacationDates,
+      daysCount: validation.computed.vacationDates.length,
+      isSummerPeriod: validation.computed.isSummerPeriod,
+      createdAt: now,
+      createdByNumber: actor.mecanographicNumber,
+      createdByName: actor.name,
+      updatedAt: now,
+    };
+
+    this.store.vacationPeriods.push(newPeriod);
+    this.store.vacationPeriods.sort((a, b) => a.startDate.localeCompare(b.startDate));
+
+    this.logAudit(
+      actor.mecanographicNumber,
+      actor.name,
+      'MARCAR_FERIAS',
+      'Férias',
+      `${colab.name} (${colab.mecanographicNumber}) · Fase ${phaseNum}: ${formatDatePtShort(newPeriod.startDate)} a ${formatDatePtShort(newPeriod.endDate)} (${newPeriod.daysCount} dias úteis)`
+    );
+
+    this.save();
+    await this.waitBrieflyForFirestore(
+      this.persistToFirestore('statistics', newPeriod.id, newPeriod)
+    );
+
+    return {
+      success: true,
+      period: newPeriod,
+      overview: this.getVacationOverview(actor),
+    };
+  }
+
+  public async deleteVacationPeriod(
+    periodId: string,
+    actor: Collaborator
+  ): Promise<{ success: boolean; error?: string; overview?: VacationOverviewResponse }> {
+    const idx = (this.store.vacationPeriods || []).findIndex(p => p.id === periodId);
+    if (idx < 0) {
+      return { success: false, error: 'Período de férias não encontrado.' };
+    }
+
+    const period = this.store.vacationPeriods[idx];
+    const isAdmin = actor.role === 'ADMIN';
+    const todayDate = getLisbonDateTimeParts().dateStr;
+    const activePhase = getActiveVacationPhase(todayDate);
+
+    if (!isAdmin) {
+      if (period.mecanographicNumber !== actor.mecanographicNumber) {
+        return { success: false, error: 'Sem permissão para eliminar férias de outro colaborador.' };
+      }
+      if (!activePhase || activePhase.phase !== period.phase) {
+        return {
+          success: false,
+          error: 'Só pode alterar ou cancelar o período enquanto a respetiva fase estiver aberta. Contacte o Administrador.',
+        };
+      }
+    }
+
+    this.store.vacationPeriods.splice(idx, 1);
+
+    this.logAudit(
+      actor.mecanographicNumber,
+      actor.name,
+      'ELIMINAR_FERIAS',
+      'Férias',
+      `Removido período de férias de ${period.collaboratorName} (${period.mecanographicNumber}) · Fase ${period.phase}: ${formatDatePtShort(period.startDate)} a ${formatDatePtShort(period.endDate)} (${period.daysCount} dias)`
+    );
+
+    this.save();
+    await this.waitBrieflyForFirestore(this.removeFromFirestore('statistics', period.id));
+
+    return {
+      success: true,
+      overview: this.getVacationOverview(actor),
+    };
   }
 }
 

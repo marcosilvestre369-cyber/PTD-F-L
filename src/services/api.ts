@@ -23,6 +23,12 @@ import {
   DailySalesEntry,
   SalesDashboardSummary,
   SalesPopupResponse,
+  ContractType,
+  VacationShift,
+  VacationPhaseNumber,
+  VacationPeriod,
+  VacationOverviewResponse,
+  VacationPopupResponse,
 } from '../types/index.ts';
 
 const TOKEN_KEY = 'prp_app_session_token';
@@ -203,10 +209,27 @@ export const api = {
     });
   },
 
-  async addCollaborator(mecanographicNumber: string, name: string, role: Role, ipaLevel?: number) {
+  async addCollaborator(
+    mecanographicNumber: string,
+    name: string,
+    role: Role,
+    ipaLevel?: number,
+    options?: {
+      contractType?: ContractType;
+      vacationShift?: VacationShift;
+      restCycleWeek1Index?: number;
+      vacationDaysEntitlement?: number;
+    }
+  ) {
     return this.request<Collaborator>('/api/collaborators', {
       method: 'POST',
-      body: JSON.stringify({ mecanographicNumber, name, role, ipaLevel }),
+      body: JSON.stringify({
+        mecanographicNumber,
+        name,
+        role,
+        ipaLevel,
+        ...options,
+      }),
     });
   },
 
@@ -218,6 +241,10 @@ export const api = {
       role: Role;
       status: 'ATIVO' | 'DESATIVADO';
       ipaLevel?: number;
+      contractType?: ContractType;
+      vacationShift?: VacationShift;
+      restCycleWeek1Index?: number;
+      vacationDaysEntitlement?: number;
     }
   ) {
     return this.request<Collaborator>(`/api/collaborators/${id}`, {
@@ -709,6 +736,71 @@ export const api = {
     return this.request<{ success: boolean }>('/api/sales/popup/ack', {
       method: 'POST',
       body: JSON.stringify({ saleDate, saleUpdatedAt }),
+    });
+  },
+
+  // ---------------- Férias 2027 ----------------
+  async getVacationOverview(signal?: AbortSignal): Promise<VacationOverviewResponse> {
+    return this.request<VacationOverviewResponse>('/api/vacations/overview', {
+      dedupeKey: 'vacations-overview',
+      signal,
+    });
+  },
+
+  async getVacationPopup(
+    options?: { previewPhase?: VacationPhaseNumber; collaboratorNumber?: string },
+    signal?: AbortSignal
+  ): Promise<VacationPopupResponse> {
+    const params = new URLSearchParams();
+    if (options?.previewPhase) params.set('previewPhase', String(options.previewPhase));
+    if (options?.collaboratorNumber) params.set('collaboratorNumber', options.collaboratorNumber);
+    const qs = params.toString();
+    return this.request<VacationPopupResponse>(`/api/vacations/popup${qs ? `?${qs}` : ''}`, {
+      dedupeKey: options?.previewPhase ? undefined : 'vacations-popup',
+      signal,
+    });
+  },
+
+  async acknowledgeVacationPopup(phase: VacationPhaseNumber): Promise<{ success: boolean }> {
+    return this.request<{ success: boolean }>('/api/vacations/popup/ack', {
+      method: 'POST',
+      body: JSON.stringify({ phase }),
+    });
+  },
+
+  async bookVacationPeriod(payload: {
+    collaboratorNumber?: string;
+    phase: VacationPhaseNumber;
+    quinzenaId?: string;
+    startDate?: string;
+    requestedDays: number;
+  }): Promise<{ success: boolean; period: VacationPeriod; overview: VacationOverviewResponse }> {
+    return this.request('/api/vacations/periods', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteVacationPeriod(
+    periodId: string
+  ): Promise<{ success: boolean; overview: VacationOverviewResponse }> {
+    return this.request(`/api/vacations/periods/${encodeURIComponent(periodId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async updateCollaboratorVacationSettings(
+    collaboratorId: string,
+    payload: {
+      contractType?: ContractType;
+      vacationShift?: VacationShift;
+      restCycleWeek1Index?: number;
+      vacationDaysEntitlement?: number;
+    }
+  ): Promise<{ success: boolean; collaborator: Collaborator; overview: VacationOverviewResponse }> {
+    return this.request(`/api/vacations/collaborators/${encodeURIComponent(collaboratorId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     });
   },
 };

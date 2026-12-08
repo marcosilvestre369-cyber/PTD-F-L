@@ -4,7 +4,11 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { Collaborator, CollaboratorSalesPopupData } from './types/index.ts';
+import {
+  Collaborator,
+  CollaboratorSalesPopupData,
+  VacationPopupResponse,
+} from './types/index.ts';
 import { api } from './services/api.ts';
 import { getTodayDateString } from './utils/date.ts';
 import { Navbar } from './components/Navbar.tsx';
@@ -16,6 +20,8 @@ import { DailyReportView } from './components/DailyReportView.tsx';
 import { AdminView } from './components/AdminView.tsx';
 import { SalesView } from './components/SalesView.tsx';
 import { SalesPopupModal } from './components/SalesPopupModal.tsx';
+import { VacationsView } from './components/VacationsView.tsx';
+import { VacationBookingModal } from './components/VacationBookingModal.tsx';
 import { Leaf } from 'lucide-react';
 
 interface AvailableDate {
@@ -27,11 +33,13 @@ interface AvailableDate {
 export default function App() {
   const [currentUser, setCurrentUser] = useState<Collaborator | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
-  const [activeTab, setActiveTab] = useState<'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'admin'>('tarefas');
+  const [activeTab, setActiveTab] = useState<'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'admin'>('tarefas');
   const [availableDates, setAvailableDates] = useState<AvailableDate[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>(getTodayDateString());
   const [salesPopupData, setSalesPopupData] = useState<CollaboratorSalesPopupData | null>(null);
   const [isClosingSalesPopup, setIsClosingSalesPopup] = useState(false);
+  const [vacationPopup, setVacationPopup] = useState<VacationPopupResponse | null>(null);
+  const [isClosingVacationPopup, setIsClosingVacationPopup] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')) {
       return 'dark';
@@ -129,6 +137,7 @@ export default function App() {
     await api.logout();
     setCurrentUser(null);
     setSalesPopupData(null);
+    setVacationPopup(null);
     setActiveTab('tarefas');
   };
 
@@ -197,7 +206,60 @@ export default function App() {
     }
   };
 
-  const handleTabChange = (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'admin') => {
+  const checkCollaboratorVacationPopup = useCallback(async (signal?: AbortSignal) => {
+    if (!currentUser || currentUser.role === 'GESTOR_STOCKS_PDE' || currentUser.role === 'ADMIN') {
+      return;
+    }
+    try {
+      const res = await api.getVacationPopup(undefined, signal);
+      if (res.shouldShow && res.phase && res.collaborator && res.overview) {
+        setVacationPopup(res);
+      } else {
+        setVacationPopup(null);
+      }
+    } catch (err) {
+      if (!api.isAbortError(err)) {
+        console.warn('Erro ao verificar pop-up diário de férias:', err);
+      }
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!currentUser || currentUser.role === 'GESTOR_STOCKS_PDE' || currentUser.role === 'ADMIN') {
+      setVacationPopup(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    void checkCollaboratorVacationPopup(controller.signal);
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        void checkCollaboratorVacationPopup();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      controller.abort();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [currentUser, checkCollaboratorVacationPopup]);
+
+  const handleCloseVacationPopup = async () => {
+    if (!vacationPopup?.phase || isClosingVacationPopup) return;
+    setIsClosingVacationPopup(true);
+    try {
+      await api.acknowledgeVacationPopup(vacationPopup.phase.phase);
+    } catch (err) {
+      console.warn('Erro ao registar fecho do pop-up de férias:', err);
+    } finally {
+      setVacationPopup(null);
+      setIsClosingVacationPopup(false);
+    }
+  };
+
+  const handleTabChange = (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'admin') => {
     // Gestor de Stocks & PDE só tem acesso a stocks e pde
     if (currentUser?.role === 'GESTOR_STOCKS_PDE') {
       if (tab !== 'stocks' && tab !== 'pde') {
@@ -278,6 +340,10 @@ export default function App() {
           <SalesView currentUser={currentUser} />
         )}
 
+        {activeTab === 'ferias' && currentUser.role !== 'GESTOR_STOCKS_PDE' && (
+          <VacationsView currentUser={currentUser} />
+        )}
+
         {activeTab === 'admin' && currentUser.role === 'ADMIN' && (
           <AdminView
             currentUser={currentUser}
@@ -295,6 +361,24 @@ export default function App() {
           isClosing={isClosingSalesPopup}
         />
       )}
+
+      {/* Pop-up Diário de Marcação de Férias 2027 (Fases 1, 2 e 3 — Colaboradores Efetivos) */}
+      {!salesPopupData &&
+        vacationPopup?.shouldShow &&
+        vacationPopup.phase &&
+        vacationPopup.collaborator &&
+        vacationPopup.overview && (
+          <VacationBookingModal
+            overview={vacationPopup.overview}
+            phase={vacationPopup.phase}
+            collaborator={vacationPopup.collaborator}
+            onBooked={() => {
+              setVacationPopup(null);
+            }}
+            onClose={handleCloseVacationPopup}
+            isClosing={isClosingVacationPopup}
+          />
+        )}
 
       {/* Rodapé Operacional */}
       <footer className="border-t border-line bg-surface-card py-4">

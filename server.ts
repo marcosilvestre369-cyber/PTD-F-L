@@ -271,13 +271,23 @@ app.get('/api/collaborators', authenticateToken, limited((req, res) => {
 }, { label: 'collaborators:list' }));
 
 app.post('/api/collaborators', authenticateToken, requireRole(['ADMIN']), limited((req, res) => {
-  const { mecanographicNumber, name, role, ipaLevel } = req.body;
+  const {
+    mecanographicNumber,
+    name,
+    role,
+    ipaLevel,
+    contractType,
+    vacationShift,
+    restCycleWeek1Index,
+    vacationDaysEntitlement,
+  } = req.body;
   const result = storage.addCollaborator(
     mecanographicNumber,
     name,
     role || 'COLABORADOR',
     req.user!,
-    ipaLevel
+    ipaLevel,
+    { contractType, vacationShift, restCycleWeek1Index, vacationDaysEntitlement }
   );
   if (!result.success) {
     return res.status(400).json({ error: result.error });
@@ -286,10 +296,30 @@ app.post('/api/collaborators', authenticateToken, requireRole(['ADMIN']), limite
 }, { label: 'collaborators:create' }));
 
 app.patch('/api/collaborators/:id', authenticateToken, requireRole(['ADMIN']), limited((req, res) => {
-  const { mecanographicNumber, name, role, status, ipaLevel } = req.body;
+  const {
+    mecanographicNumber,
+    name,
+    role,
+    status,
+    ipaLevel,
+    contractType,
+    vacationShift,
+    restCycleWeek1Index,
+    vacationDaysEntitlement,
+  } = req.body;
   const result = storage.updateCollaborator(
     req.params.id,
-    { mecanographicNumber, name, role, status, ipaLevel },
+    {
+      mecanographicNumber,
+      name,
+      role,
+      status,
+      ipaLevel,
+      contractType,
+      vacationShift,
+      restCycleWeek1Index,
+      vacationDaysEntitlement,
+    },
     req.user!
   );
   if (!result.success) {
@@ -1123,6 +1153,90 @@ app.post('/api/sales/popup/ack', authenticateToken, limited(async (req, res) => 
   const result = await storage.acknowledgeSalesPopup(req.user!, saleDate || '', saleUpdatedAt || '');
   return res.json(result);
 }, { label: 'sales:popup-ack' }));
+
+// 14. Férias 2027 (Mapa, Fases, Marcação, Direitos e Pop-up Diário)
+app.get('/api/vacations/overview', authenticateToken, limited((req, res) => {
+  if (req.user!.role === 'GESTOR_STOCKS_PDE') {
+    return res.status(403).json({ error: 'Sem permissão para aceder ao mapa de férias.' });
+  }
+  return res.json(storage.getVacationOverview(req.user!));
+}, { label: 'vacations:overview' }));
+
+app.get('/api/vacations/popup', authenticateToken, limited((req, res) => {
+  const rawPhase = req.query.previewPhase ? Number(req.query.previewPhase) : undefined;
+  const previewPhase =
+    req.user!.role === 'ADMIN' && (rawPhase === 1 || rawPhase === 2 || rawPhase === 3)
+      ? rawPhase
+      : undefined;
+  const previewCollaboratorNumber =
+    req.user!.role === 'ADMIN' && typeof req.query.collaboratorNumber === 'string'
+      ? req.query.collaboratorNumber
+      : undefined;
+  return res.json(
+    storage.getVacationPopupForUser(req.user!, previewPhase, previewCollaboratorNumber)
+  );
+}, { label: 'vacations:popup' }));
+
+app.post('/api/vacations/popup/ack', authenticateToken, limited(async (req, res) => {
+  const phase = Number(req.body?.phase);
+  if (phase !== 1 && phase !== 2 && phase !== 3) {
+    return res.status(400).json({ error: 'Fase inválida.' });
+  }
+  const result = await storage.acknowledgeVacationPopup(req.user!, phase);
+  return res.json(result);
+}, { label: 'vacations:popup-ack' }));
+
+app.post('/api/vacations/periods', authenticateToken, limited(async (req, res) => {
+  if (req.user!.role === 'GESTOR_STOCKS_PDE') {
+    return res.status(403).json({ error: 'Sem permissão para marcar férias.' });
+  }
+  const { collaboratorNumber, phase, quinzenaId, startDate, requestedDays } = req.body as {
+    collaboratorNumber?: string;
+    phase?: number;
+    quinzenaId?: string;
+    startDate?: string;
+    requestedDays?: number;
+  };
+  const result = await storage.bookVacationPeriod(
+    {
+      collaboratorNumber,
+      phase: Number(phase) as 1 | 2 | 3,
+      quinzenaId,
+      startDate,
+      requestedDays: Number(requestedDays),
+    },
+    req.user!
+  );
+  if (!result.success) {
+    return res.status(400).json({ error: result.error });
+  }
+  return res.status(201).json(result);
+}, { label: 'vacations:book' }));
+
+app.delete('/api/vacations/periods/:id', authenticateToken, limited(async (req, res) => {
+  const result = await storage.deleteVacationPeriod(req.params.id, req.user!);
+  if (!result.success) {
+    return res.status(400).json({ error: result.error });
+  }
+  return res.json(result);
+}, { label: 'vacations:delete' }));
+
+app.patch('/api/vacations/collaborators/:id', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
+  const { contractType, vacationShift, restCycleWeek1Index, vacationDaysEntitlement } = req.body;
+  const result = await storage.updateCollaboratorVacationSettings(
+    req.params.id,
+    { contractType, vacationShift, restCycleWeek1Index, vacationDaysEntitlement },
+    req.user!
+  );
+  if (!result.success) {
+    return res.status(400).json({ error: result.error });
+  }
+  return res.json({
+    success: true,
+    collaborator: result.collaborator,
+    overview: storage.getVacationOverview(req.user!),
+  });
+}, { label: 'vacations:update-collaborator' }));
 
 // Gestão centralizada de erros da API (timeouts, fila cheia, erros inesperados)
 app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {

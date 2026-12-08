@@ -30,6 +30,8 @@ import type {
   SalesPopupAck,
   IpaDaySnapshot,
   IpaManualAdjustment,
+  VacationPeriod,
+  VacationPopupAck,
 } from '../src/types/index.ts';
 
 export interface DailyStatistic {
@@ -398,6 +400,8 @@ export async function syncAllToFirestore(
     salesPopupAcks?: SalesPopupAck[];
     ipaDaySnapshots?: IpaDaySnapshot[];
     ipaAdjustments?: IpaManualAdjustment[];
+    vacationPeriods?: VacationPeriod[];
+    vacationPopupAcks?: VacationPopupAck[];
   },
   options?: { includeArticles?: boolean }
 ): Promise<boolean> {
@@ -411,6 +415,8 @@ export async function syncAllToFirestore(
       ...(data.salesPopupAcks || []).map(a => ({ ...a, docType: 'SALES_POPUP_ACK' })),
       ...(data.ipaDaySnapshots || []).map(s => ({ ...s, docType: 'IPA_DAY_SNAPSHOT' })),
       ...(data.ipaAdjustments || []).map(a => ({ ...a, docType: 'IPA_ADJUSTMENT' })),
+      ...(data.vacationPeriods || []).map(v => ({ ...v, docType: 'VACATION_PERIOD' })),
+      ...(data.vacationPopupAcks || []).map(a => ({ ...a, docType: 'VACATION_POPUP_ACK' })),
     ];
 
     const collectionsToSync: Array<[string, Array<{ id: string } & Record<string, any>>]> = [
@@ -548,6 +554,8 @@ export async function loadAllFromFirestore(): Promise<{
   salesPopupAcks?: SalesPopupAck[];
   ipaDaySnapshots?: IpaDaySnapshot[];
   ipaAdjustments?: IpaManualAdjustment[];
+  vacationPeriods?: VacationPeriod[];
+  vacationPopupAcks?: VacationPopupAck[];
 } | null> {
   const firestore = initFirebase();
   if (!firestore) return null;
@@ -653,6 +661,8 @@ export async function loadAllFromFirestore(): Promise<{
     const salesPopupAcks: SalesPopupAck[] = [];
     const ipaDaySnapshots: IpaDaySnapshot[] = [];
     const ipaAdjustments: IpaManualAdjustment[] = [];
+    const vacationPeriods: VacationPeriod[] = [];
+    const vacationPopupAcks: VacationPopupAck[] = [];
     statisticsSnap.forEach(d => {
       const data = d.data() as any;
       if (!data || !data.id) return;
@@ -680,11 +690,23 @@ export async function loadAllFromFirestore(): Promise<{
         ) {
           ipaAdjustments.push(data as IpaManualAdjustment);
         }
+      } else if (data.docType === 'VACATION_PERIOD' || String(data.id).startsWith('vac-period-')) {
+        if (
+          typeof data.mecanographicNumber === 'string' &&
+          typeof data.startDate === 'string' &&
+          typeof data.endDate === 'string'
+        ) {
+          vacationPeriods.push(data as VacationPeriod);
+        }
+      } else if (data.docType === 'VACATION_POPUP_ACK' || String(data.id).startsWith('vac-ack-')) {
+        if (typeof data.mecanographicNumber === 'string' && typeof data.lastSeenDate === 'string') {
+          vacationPopupAcks.push(data as VacationPopupAck);
+        }
       }
     });
 
     console.log(
-      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos, ${salesEntries.length} vendas diárias, ${ipaDaySnapshots.length} registos IPA.`
+      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos, ${salesEntries.length} vendas diárias, ${ipaDaySnapshots.length} registos IPA, ${vacationPeriods.length} períodos de férias.`
     );
 
     return {
@@ -700,6 +722,8 @@ export async function loadAllFromFirestore(): Promise<{
       salesPopupAcks,
       ipaDaySnapshots,
       ipaAdjustments,
+      vacationPeriods,
+      vacationPopupAcks,
     };
   } catch (error) {
     noteFirestoreError('loadAllFromFirestore', error);

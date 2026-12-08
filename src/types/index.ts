@@ -2,12 +2,19 @@ export type Role = 'ADMIN' | 'ADMIN_2' | 'COLABORADOR' | 'GESTOR_STOCKS_PDE';
 
 export type CollaboratorStatus = 'PENDENTE_ATIVACAO' | 'ATIVO' | 'DESATIVADO';
 
+export type ContractType = 'EFETIVO' | 'CONTRATO';
+export type VacationShift = 'MANHA' | 'TARDE';
+
 export interface Collaborator {
   id: string;
   mecanographicNumber: string; // Guardado como texto
   name: string;
   role: Role;
   status: CollaboratorStatus;
+  contractType?: ContractType; // Efetivo ou Contrato
+  vacationShift?: VacationShift; // Turno para mapa de férias (Manhã / Tarde)
+  restCycleWeek1Index?: number; // Índice 0..5 na semana 04/01/2027 a 10/01/2027
+  vacationDaysEntitlement?: number; // Direito anual de dias de férias (defeito: 22, ajustável ex: +2 extra = 24)
   ipaLevel?: number; // Nível de multiplicação IPA (0.01 a 0.05), aplicável apenas a COLABORADOR
   pin?: string; // Armazenado no servidor (hash ou PIN individual)
   createdAt: string;
@@ -514,3 +521,115 @@ export interface SalesPopupResponse {
   shouldShow: boolean;
   popup: CollaboratorSalesPopupData | null;
 }
+
+// ---------------- FÉRIAS 2027 ----------------
+
+export type VacationPhaseNumber = 1 | 2 | 3;
+
+export interface VacationPhaseConfig {
+  phase: VacationPhaseNumber;
+  label: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  minDays: number;
+  maxDays: number;
+  usesQuinzena: boolean;
+  allowedStartMin: string;
+  allowedEndMax: string;
+  description: string;
+}
+
+export interface VacationHoliday {
+  date: string; // YYYY-MM-DD
+  name: string;
+}
+
+export interface VacationQuinzena {
+  id: string; // ex: "2027-02-Q1"
+  label: string; // ex: "1.ª Quinzena Fev (01/02 a 15/02)"
+  month: number; // 2..11
+  half: 1 | 2;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  isSummer: boolean; // Junho a Setembro
+  isEasterBlocked: boolean;
+}
+
+export interface VacationPeriod {
+  id: string; // vac-period-{mecanographicNumber}-{year}-p{phase}-{ts}
+  docType?: 'VACATION_PERIOD';
+  year: number; // 2027
+  phase: VacationPhaseNumber;
+  collaboratorId: string;
+  mecanographicNumber: string;
+  collaboratorName: string;
+  shift: VacationShift;
+  quinzenaId?: string;
+  quinzenaLabel?: string;
+  startDate: string; // YYYY-MM-DD (primeiro dia útil de férias)
+  endDate: string; // YYYY-MM-DD (último dia útil de férias)
+  vacationDates: string[]; // Lista exata dos dias úteis contados como férias (exclui folgas e feriados)
+  daysCount: number;
+  isSummerPeriod: boolean; // Toca Junho..Setembro
+  createdAt: string;
+  createdByNumber: string;
+  createdByName: string;
+  updatedAt: string;
+}
+
+export interface VacationPopupAck {
+  id: string; // vac-ack-{mecanographicNumber}-{year}
+  docType?: 'VACATION_POPUP_ACK';
+  year: number;
+  mecanographicNumber: string;
+  phase: VacationPhaseNumber;
+  lastSeenDate: string; // YYYY-MM-DD (Lisboa)
+  seenAt: string; // ISO
+}
+
+export interface VacationCollaboratorSummary {
+  id: string;
+  mecanographicNumber: string;
+  name: string;
+  role: Role;
+  contractType: ContractType;
+  shift: VacationShift;
+  restCycleWeek1Index: number;
+  restCycleWeek1Label: string;
+  entitledDays: number;
+  bookedDays: number;
+  remainingDays: number;
+  hasTenDayPeriod: boolean;
+  hasSummerPeriod: boolean;
+  periods: VacationPeriod[];
+  restDays2027: string[]; // Todas as folgas calculadas em 2027 (YYYY-MM-DD)
+}
+
+export interface VacationOverviewResponse {
+  year: number;
+  todayDate: string;
+  activePhase: VacationPhaseConfig | null;
+  phases: VacationPhaseConfig[];
+  holidays: VacationHoliday[];
+  easterBlockedRange: {
+    startDate: string;
+    endDate: string;
+    easterSunday: string;
+    label: string;
+  };
+  quinzenas: VacationQuinzena[];
+  collaborators: VacationCollaboratorSummary[];
+  periods: VacationPeriod[];
+  currentUserSummary: VacationCollaboratorSummary | null;
+  canBookNow: boolean;
+  canBookReason?: string;
+}
+
+export interface VacationPopupResponse {
+  shouldShow: boolean;
+  phase: VacationPhaseConfig | null;
+  todayDate: string;
+  collaborator: VacationCollaboratorSummary | null;
+  overview?: VacationOverviewResponse;
+}
+
