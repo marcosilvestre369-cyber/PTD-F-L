@@ -21,6 +21,7 @@ import { AdminView } from './components/AdminView.tsx';
 import { SalesView } from './components/SalesView.tsx';
 import { SalesPopupModal } from './components/SalesPopupModal.tsx';
 import { VacationsView } from './components/VacationsView.tsx';
+import { ChfVacationsView } from './components/ChfVacationsView.tsx';
 import { VacationBookingModal } from './components/VacationBookingModal.tsx';
 import { Leaf } from 'lucide-react';
 
@@ -33,7 +34,7 @@ interface AvailableDate {
 export default function App() {
   const [currentUser, setCurrentUser] = useState<Collaborator | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
-  const [activeTab, setActiveTab] = useState<'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'admin'>('tarefas');
+  const [activeTab, setActiveTab] = useState<'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'ferias_chf' | 'admin'>('tarefas');
   const [availableDates, setAvailableDates] = useState<AvailableDate[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>(getTodayDateString());
   const [salesPopupData, setSalesPopupData] = useState<CollaboratorSalesPopupData | null>(null);
@@ -259,7 +260,7 @@ export default function App() {
     }
   };
 
-  const handleTabChange = (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'admin') => {
+  const handleTabChange = (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'ferias_chf' | 'admin') => {
     // Gestor de Stocks & PDE só tem acesso a stocks e pde
     if (currentUser?.role === 'GESTOR_STOCKS_PDE') {
       if (tab !== 'stocks' && tab !== 'pde') {
@@ -268,8 +269,12 @@ export default function App() {
     } else if (tab === 'admin' && currentUser?.role !== 'ADMIN') {
       // Apenas Administrador principal pode aceder à aba de administração
       return;
-    } else if (tab === 'relatorio' && currentUser?.role !== 'ADMIN' && currentUser?.role !== 'ADMIN_2') {
-      // Apenas Administrador e Administrador 2 podem aceder à aba de relatórios
+    } else if (
+      (tab === 'relatorio' || tab === 'ferias_chf') &&
+      currentUser?.role !== 'ADMIN' &&
+      currentUser?.role !== 'ADMIN_2'
+    ) {
+      // Apenas Administrador e Administrador 2 podem aceder a relatórios e FÉRIAS CHF
       return;
     }
     setActiveTab(tab);
@@ -283,7 +288,11 @@ export default function App() {
       }
     } else if (activeTab === 'admin' && currentUser?.role !== 'ADMIN') {
       setActiveTab('tarefas');
-    } else if (activeTab === 'relatorio' && currentUser?.role !== 'ADMIN' && currentUser?.role !== 'ADMIN_2') {
+    } else if (
+      (activeTab === 'relatorio' || activeTab === 'ferias_chf') &&
+      currentUser?.role !== 'ADMIN' &&
+      currentUser?.role !== 'ADMIN_2'
+    ) {
       setActiveTab('tarefas');
     }
   }, [currentUser, activeTab]);
@@ -342,6 +351,10 @@ export default function App() {
 
         {activeTab === 'ferias' && currentUser.role !== 'GESTOR_STOCKS_PDE' && (
           <VacationsView currentUser={currentUser} />
+        )}
+
+        {activeTab === 'ferias_chf' && (currentUser.role === 'ADMIN_2' || currentUser.role === 'ADMIN') && (
+          <ChfVacationsView currentUser={currentUser} />
         )}
 
         {activeTab === 'admin' && currentUser.role === 'ADMIN' && (

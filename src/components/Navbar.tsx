@@ -18,6 +18,7 @@ import {
   Sprout,
   TrendingUp,
   Palmtree,
+  Briefcase,
 } from 'lucide-react';
 import brandIconImg from '../assets/images/fresh_produce_brand_icon_1796066674915.jpg';
 
@@ -29,8 +30,8 @@ interface AvailableDate {
 
 interface NavbarProps {
   currentUser: Collaborator;
-  activeTab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'admin';
-  onTabChange: (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'admin') => void;
+  activeTab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'ferias_chf' | 'admin';
+  onTabChange: (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'ferias_chf' | 'admin') => void;
   selectedDate: string;
   onDateChange: (date: string) => void;
   availableDates: AvailableDate[];
@@ -235,7 +236,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   const navItems: Array<{
-    id: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'admin';
+    id: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'ferias_chf' | 'admin';
     label: string;
     icon: React.ComponentType<{ className?: string }>;
     visible: boolean;
@@ -246,6 +247,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'relatorio', label: 'Relatórios', icon: BarChart3, visible: isAnyAdmin },
     { id: 'vendas', label: 'Vendas', icon: TrendingUp, visible: !isGestorStocksPde },
     { id: 'ferias', label: 'Férias', icon: Palmtree, visible: !isGestorStocksPde },
+    { id: 'ferias_chf', label: 'FÉRIAS CHF', icon: Briefcase, visible: isAnyAdmin },
     { id: 'admin', label: 'Administração', icon: ShieldCheck, visible: isAdmin },
   ];
 

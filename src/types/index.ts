@@ -633,3 +633,63 @@ export interface VacationPopupResponse {
   overview?: VacationOverviewResponse;
 }
 
+// ---------------- FÉRIAS CHF 2027 (Chefias Frescos Cascais) ----------------
+
+export type ChfGroup = 'CHEFE_DEPARTAMENTO' | 'CHEFIAS_FRESCOS';
+export type ChfCycleType = 'SIX_WEEK_STANDARD' | 'SANDRA_ALTERNATING';
+
+export interface ChfVacationRecord {
+  id: string; // chf-vac-{memberId}-2027
+  docType?: 'CHF_VACATION_RECORD';
+  year: number; // 2027
+  memberId: string;
+  entitledDays: number;
+  vacationDates: string[]; // YYYY-MM-DD ordenados
+  updatedAt: string;
+  updatedByNumber?: string;
+  updatedByName?: string;
+}
+
+export interface ChfVacationPeriodBlock {
+  startDate: string;
+  endDate: string;
+  vacationDates: string[];
+  daysCount: number;
+  isSummerPeriod: boolean;
+}
+
+export interface ChfMemberSummary {
+  id: string;
+  name: string;
+  group: ChfGroup;
+  groupLabel: string;
+  cycleType: ChfCycleType;
+  restCycleWeek1Index?: number;
+  restCycleWeek1Label: string;
+  entitledDays: number;
+  bookedDays: number;
+  remainingDays: number;
+  vacationDates: string[];
+  periods: ChfVacationPeriodBlock[];
+  hasSummerPeriod: boolean;
+  summerQuinzenaLabel?: string;
+  restDays2027: string[];
+}
+
+export interface ChfVacationOverviewResponse {
+  year: number;
+  todayDate: string;
+  allowedMinDate: string; // 2027-01-04
+  allowedMaxDate: string; // 2027-11-21
+  canEdit: boolean; // Apenas ADMINISTRADOR 2
+  holidays: VacationHoliday[];
+  easterBlockedRange: {
+    startDate: string;
+    endDate: string;
+    easterSunday: string;
+    label: string;
+  };
+  members: ChfMemberSummary[];
+}
+
+

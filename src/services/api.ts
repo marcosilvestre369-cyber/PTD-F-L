@@ -29,6 +29,7 @@ import {
   VacationPeriod,
   VacationOverviewResponse,
   VacationPopupResponse,
+  ChfVacationOverviewResponse,
 } from '../types/index.ts';
 
 const TOKEN_KEY = 'prp_app_session_token';
@@ -816,6 +817,40 @@ export const api = {
     return this.request(`/api/vacations/collaborators/${encodeURIComponent(collaboratorId)}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    });
+  },
+
+  // ---------------- Férias CHF 2027 (Chefias Frescos Cascais) ----------------
+  async getChfVacationOverview(signal?: AbortSignal): Promise<ChfVacationOverviewResponse> {
+    return this.request<ChfVacationOverviewResponse>('/api/chf-vacations/overview', {
+      dedupeKey: 'chf-vacations-overview',
+      signal,
+    });
+  },
+
+  async toggleChfVacationDay(payload: {
+    memberId: string;
+    date: string;
+  }): Promise<{
+    success: boolean;
+    action: 'ADD' | 'REMOVE';
+    memberId: string;
+    date: string;
+    overview: ChfVacationOverviewResponse;
+  }> {
+    return this.request('/api/chf-vacations/toggle-day', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateChfMemberEntitlement(
+    memberId: string,
+    entitledDays: number
+  ): Promise<{ success: boolean; overview: ChfVacationOverviewResponse }> {
+    return this.request(`/api/chf-vacations/members/${encodeURIComponent(memberId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ entitledDays }),
     });
   },
 };

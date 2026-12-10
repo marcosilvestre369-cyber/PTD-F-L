@@ -32,6 +32,7 @@ import type {
   IpaManualAdjustment,
   VacationPeriod,
   VacationPopupAck,
+  ChfVacationRecord,
 } from '../src/types/index.ts';
 
 export interface DailyStatistic {
@@ -402,6 +403,7 @@ export async function syncAllToFirestore(
     ipaAdjustments?: IpaManualAdjustment[];
     vacationPeriods?: VacationPeriod[];
     vacationPopupAcks?: VacationPopupAck[];
+    chfVacationRecords?: ChfVacationRecord[];
   },
   options?: { includeArticles?: boolean }
 ): Promise<boolean> {
@@ -417,6 +419,7 @@ export async function syncAllToFirestore(
       ...(data.ipaAdjustments || []).map(a => ({ ...a, docType: 'IPA_ADJUSTMENT' })),
       ...(data.vacationPeriods || []).map(v => ({ ...v, docType: 'VACATION_PERIOD' })),
       ...(data.vacationPopupAcks || []).map(a => ({ ...a, docType: 'VACATION_POPUP_ACK' })),
+      ...(data.chfVacationRecords || []).map(r => ({ ...r, docType: 'CHF_VACATION_RECORD' })),
     ];
 
     const collectionsToSync: Array<[string, Array<{ id: string } & Record<string, any>>]> = [
@@ -556,6 +559,7 @@ export async function loadAllFromFirestore(): Promise<{
   ipaAdjustments?: IpaManualAdjustment[];
   vacationPeriods?: VacationPeriod[];
   vacationPopupAcks?: VacationPopupAck[];
+  chfVacationRecords?: ChfVacationRecord[];
 } | null> {
   const firestore = initFirebase();
   if (!firestore) return null;
@@ -663,6 +667,7 @@ export async function loadAllFromFirestore(): Promise<{
     const ipaAdjustments: IpaManualAdjustment[] = [];
     const vacationPeriods: VacationPeriod[] = [];
     const vacationPopupAcks: VacationPopupAck[] = [];
+    const chfVacationRecords: ChfVacationRecord[] = [];
     statisticsSnap.forEach(d => {
       const data = d.data() as any;
       if (!data || !data.id) return;
@@ -702,11 +707,15 @@ export async function loadAllFromFirestore(): Promise<{
         if (typeof data.mecanographicNumber === 'string' && typeof data.lastSeenDate === 'string') {
           vacationPopupAcks.push(data as VacationPopupAck);
         }
+      } else if (data.docType === 'CHF_VACATION_RECORD' || String(data.id).startsWith('chf-vac-')) {
+        if (typeof data.memberId === 'string' && Array.isArray(data.vacationDates)) {
+          chfVacationRecords.push(data as ChfVacationRecord);
+        }
       }
     });
 
     console.log(
-      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos, ${salesEntries.length} vendas diárias, ${ipaDaySnapshots.length} registos IPA, ${vacationPeriods.length} períodos de férias.`
+      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos, ${salesEntries.length} vendas diárias, ${ipaDaySnapshots.length} registos IPA, ${vacationPeriods.length} períodos de férias, ${chfVacationRecords.length} registos férias CHF.`
     );
 
     return {
@@ -724,6 +733,7 @@ export async function loadAllFromFirestore(): Promise<{
       ipaAdjustments,
       vacationPeriods,
       vacationPopupAcks,
+      chfVacationRecords,
     };
   } catch (error) {
     noteFirestoreError('loadAllFromFirestore', error);

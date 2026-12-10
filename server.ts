@@ -1261,6 +1261,36 @@ app.patch('/api/vacations/collaborators/:id', authenticateToken, requireRole(['A
   });
 }, { label: 'vacations:update-collaborator' }));
 
+// 15. Férias CHF 2027 (Chefias Frescos Cascais — Marcação exclusiva ADMIN_2)
+app.get('/api/chf-vacations/overview', authenticateToken, requireRole(['ADMIN_2', 'ADMIN']), limited((req, res) => {
+  return res.json(storage.getChfVacationOverview(req.user!));
+}, { label: 'chf-vacations:overview' }));
+
+app.post('/api/chf-vacations/toggle-day', authenticateToken, requireRole(['ADMIN_2']), limited(async (req, res) => {
+  const { memberId, date } = req.body as { memberId?: string; date?: string };
+  if (!memberId || !date) {
+    return res.status(400).json({ error: 'Chefia e data são obrigatórias.' });
+  }
+  const result = await storage.toggleChfVacationDay(String(memberId), String(date), req.user!);
+  if (!result.success) {
+    return res.status(400).json({ error: result.error });
+  }
+  return res.json(result);
+}, { label: 'chf-vacations:toggle-day' }));
+
+app.patch('/api/chf-vacations/members/:memberId', authenticateToken, requireRole(['ADMIN_2']), limited(async (req, res) => {
+  const { entitledDays } = req.body as { entitledDays?: number };
+  const result = await storage.updateChfMemberEntitlement(
+    req.params.memberId,
+    Number(entitledDays),
+    req.user!
+  );
+  if (!result.success) {
+    return res.status(400).json({ error: result.error });
+  }
+  return res.json(result);
+}, { label: 'chf-vacations:update-member' }));
+
 // Gestão centralizada de erros da API (timeouts, fila cheia, erros inesperados)
 app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (res.headersSent || res.writableEnded) {

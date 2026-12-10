@@ -39,6 +39,8 @@ import type {
   VacationCollaboratorSummary,
   VacationOverviewResponse,
   VacationPopupResponse,
+  ChfVacationRecord,
+  ChfVacationOverviewResponse,
 } from '../src/types/index.ts';
 import {
   buildSalesDashboardSummary,
@@ -61,6 +63,17 @@ import {
   validateVacationBooking,
   formatDatePtShort,
 } from './vacationRules.ts';
+import {
+  CHF_MEMBERS_2027,
+  CHF_VACATION_MIN_DATE,
+  CHF_VACATION_MAX_DATE,
+  CHF_DEFAULT_ENTITLEMENT,
+  CHF_MIN_ENTITLEMENT,
+  CHF_MAX_ENTITLEMENT,
+  findChfMember,
+  validateChfToggleDay,
+  buildChfMemberSummary,
+} from './chfVacationRules.ts';
 import {
   DEFAULT_IPA_LEVEL,
   IPA_FINAL_MULTIPLIER,
@@ -240,6 +253,7 @@ interface AppStore {
   ipaAdjustments: IpaManualAdjustment[];
   vacationPeriods: VacationPeriod[];
   vacationPopupAcks: VacationPopupAck[];
+  chfVacationRecords: ChfVacationRecord[];
   deletedImportIds?: string[];
 }
 
@@ -274,6 +288,7 @@ class StorageManager {
       ipaAdjustments: [],
       vacationPeriods: [],
       vacationPopupAcks: [],
+      chfVacationRecords: [],
       deletedImportIds: [],
     };
     this.init();
@@ -1402,6 +1417,7 @@ class StorageManager {
         this.store.ipaAdjustments = this.store.ipaAdjustments || [];
         this.store.vacationPeriods = this.store.vacationPeriods || [];
         this.store.vacationPopupAcks = this.store.vacationPopupAcks || [];
+        this.store.chfVacationRecords = this.store.chfVacationRecords || [];
         this.store.deletedImportIds = this.store.deletedImportIds || [];
 
         // Requisito: Administrador Marco Silvestre não está presente nas tarefas operacionais de loja
@@ -1503,6 +1519,7 @@ class StorageManager {
           ipaAdjustments: [],
           vacationPeriods: [],
           vacationPopupAcks: [],
+          chfVacationRecords: [],
           deletedImportIds: [],
         };
         this.ensureDefaultCollaboratorVacationProfiles();
@@ -1530,6 +1547,7 @@ class StorageManager {
         ipaAdjustments: [],
         vacationPeriods: [],
         vacationPopupAcks: [],
+        chfVacationRecords: [],
         deletedImportIds: [],
       };
       this.ensureDefaultCollaboratorVacationProfiles();
@@ -2128,6 +2146,33 @@ class StorageManager {
             }
           }
           this.store.vacationPopupAcks = Array.from(vacAckMap.values());
+        }
+
+        // 12. Férias CHF 2027 (Chefias Frescos Cascais)
+        if (remote.chfVacationRecords && remote.chfVacationRecords.length > 0) {
+          const chfMap = new Map(
+            (this.store.chfVacationRecords || []).map(r => [r.memberId, r])
+          );
+          for (const rr of remote.chfVacationRecords) {
+            if (!rr || !rr.memberId || !Array.isArray(rr.vacationDates)) continue;
+            const docId = rr.id || `chf-vac-${rr.memberId}-${VACATION_YEAR}`;
+            if (this.mutatedKeys.has(`statistics:${docId}`)) continue;
+            const local = chfMap.get(rr.memberId);
+            if (!local || (rr.updatedAt && (!local.updatedAt || rr.updatedAt >= local.updatedAt))) {
+              chfMap.set(rr.memberId, {
+                ...rr,
+                id: docId,
+                docType: 'CHF_VACATION_RECORD',
+                year: rr.year || VACATION_YEAR,
+                entitledDays: Number.isInteger(rr.entitledDays)
+                  ? rr.entitledDays
+                  : CHF_DEFAULT_ENTITLEMENT,
+                vacationDates: Array.from(new Set(rr.vacationDates)).sort(),
+              });
+              changed = true;
+            }
+          }
+          this.store.chfVacationRecords = Array.from(chfMap.values());
         }
 
         if (this.ensureDefaultCollaboratorVacationProfiles()) {
@@ -6485,6 +6530,200 @@ class StorageManager {
     return {
       success: true,
       overview: this.getVacationOverview(actor),
+    };
+  }
+
+  // ---------------- FÉRIAS CHF 2027 (Chefias Frescos Cascais) ----------------
+
+  private getChfRecordsMap(): Map<string, ChfVacationRecord> {
+    const map = new Map<string, ChfVacationRecord>();
+    for (const r of this.store.chfVacationRecords || []) {
+      if (r && r.memberId) {
+        map.set(r.memberId, r);
+      }
+    }
+    return map;
+  }
+
+  public getChfVacationOverview(viewer: Collaborator): ChfVacationOverviewResponse {
+    const lisbon = getLisbonDateTimeParts();
+    const recordsMap = this.getChfRecordsMap();
+    const members = CHF_MEMBERS_2027.map(m => buildChfMemberSummary(m, recordsMap.get(m.id)));
+
+    return {
+      year: VACATION_YEAR,
+      todayDate: lisbon.dateStr,
+      allowedMinDate: CHF_VACATION_MIN_DATE,
+      allowedMaxDate: CHF_VACATION_MAX_DATE,
+      canEdit: viewer.role === 'ADMIN_2',
+      holidays: PORTUGAL_HOLIDAYS_2027.map(h => ({ ...h })),
+      easterBlockedRange: { ...EASTER_BLOCKED_RANGE },
+      members,
+    };
+  }
+
+  public async toggleChfVacationDay(
+    memberId: string,
+    date: string,
+    actor: Collaborator
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    action?: 'ADD' | 'REMOVE';
+    memberId?: string;
+    date?: string;
+    overview?: ChfVacationOverviewResponse;
+  }> {
+    if (actor.role !== 'ADMIN_2') {
+      return {
+        success: false,
+        error: 'Apenas o Administrador 2 pode marcar ou apagar dias de férias das chefias.',
+      };
+    }
+
+    const member = findChfMember(memberId);
+    if (!member) {
+      return { success: false, error: 'Chefia não encontrada.' };
+    }
+
+    const recordsMap = this.getChfRecordsMap();
+    const validation = validateChfToggleDay({
+      member,
+      date: String(date || '').trim(),
+      recordsByMember: recordsMap,
+    });
+
+    if (!validation.valid || !validation.action || !validation.nextDates) {
+      return {
+        success: false,
+        error: validation.error || 'Não foi possível atualizar o dia de férias selecionado.',
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const existing = recordsMap.get(member.id);
+    const docId = existing?.id || `chf-vac-${member.id}-${VACATION_YEAR}`;
+
+    const updatedRecord: ChfVacationRecord = {
+      id: docId,
+      docType: 'CHF_VACATION_RECORD',
+      year: VACATION_YEAR,
+      memberId: member.id,
+      entitledDays: existing?.entitledDays ?? member.defaultEntitlement,
+      vacationDates: validation.nextDates,
+      updatedAt: nowIso,
+      updatedByNumber: actor.mecanographicNumber,
+      updatedByName: actor.name,
+    };
+
+    this.store.chfVacationRecords = this.store.chfVacationRecords || [];
+    const idx = this.store.chfVacationRecords.findIndex(r => r.memberId === member.id);
+    if (idx >= 0) {
+      this.store.chfVacationRecords[idx] = updatedRecord;
+    } else {
+      this.store.chfVacationRecords.push(updatedRecord);
+    }
+
+    this.logAudit(
+      actor.mecanographicNumber,
+      actor.name,
+      validation.action === 'ADD' ? 'MARCAR_FERIAS_CHF' : 'DESMARCAR_FERIAS_CHF',
+      'Férias CHF',
+      `${validation.action === 'ADD' ? 'Marcado' : 'Removido'} dia ${formatDatePtShort(date)} para ${member.name} (total: ${updatedRecord.vacationDates.length}/${updatedRecord.entitledDays} dias úteis)`
+    );
+
+    this.save();
+    await this.waitBrieflyForFirestore(
+      this.persistToFirestore('statistics', updatedRecord.id, updatedRecord)
+    );
+
+    return {
+      success: true,
+      action: validation.action,
+      memberId: member.id,
+      date,
+      overview: this.getChfVacationOverview(actor),
+    };
+  }
+
+  public async updateChfMemberEntitlement(
+    memberId: string,
+    entitledDays: number,
+    actor: Collaborator
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    overview?: ChfVacationOverviewResponse;
+  }> {
+    if (actor.role !== 'ADMIN_2') {
+      return {
+        success: false,
+        error: 'Apenas o Administrador 2 pode alterar os dias de direito de férias das chefias.',
+      };
+    }
+
+    const member = findChfMember(memberId);
+    if (!member) {
+      return { success: false, error: 'Chefia não encontrada.' };
+    }
+
+    const parsed = Number(entitledDays);
+    if (!Number.isInteger(parsed) || parsed < CHF_MIN_ENTITLEMENT || parsed > CHF_MAX_ENTITLEMENT) {
+      return {
+        success: false,
+        error: `O direito de férias deve estar entre ${CHF_MIN_ENTITLEMENT} e ${CHF_MAX_ENTITLEMENT} dias úteis.`,
+      };
+    }
+
+    const recordsMap = this.getChfRecordsMap();
+    const existing = recordsMap.get(member.id);
+    const bookedCount = existing ? existing.vacationDates.length : 0;
+
+    if (parsed < bookedCount) {
+      return {
+        success: false,
+        error: `${member.name} já tem ${bookedCount} dias úteis marcados. Não é possível reduzir o direito para ${parsed} dias.`,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const docId = existing?.id || `chf-vac-${member.id}-${VACATION_YEAR}`;
+    const updatedRecord: ChfVacationRecord = {
+      id: docId,
+      docType: 'CHF_VACATION_RECORD',
+      year: VACATION_YEAR,
+      memberId: member.id,
+      entitledDays: parsed,
+      vacationDates: existing ? [...existing.vacationDates] : [],
+      updatedAt: nowIso,
+      updatedByNumber: actor.mecanographicNumber,
+      updatedByName: actor.name,
+    };
+
+    this.store.chfVacationRecords = this.store.chfVacationRecords || [];
+    const idx = this.store.chfVacationRecords.findIndex(r => r.memberId === member.id);
+    if (idx >= 0) {
+      this.store.chfVacationRecords[idx] = updatedRecord;
+    } else {
+      this.store.chfVacationRecords.push(updatedRecord);
+    }
+
+    this.logAudit(
+      actor.mecanographicNumber,
+      actor.name,
+      'ATUALIZAR_DIREITO_FERIAS_CHF',
+      'Férias CHF',
+      `Alterado direito de férias de ${member.name} para ${parsed} dias úteis`
+    );
+
+    this.save();
+    await this.waitBrieflyForFirestore(
+      this.persistToFirestore('statistics', updatedRecord.id, updatedRecord)
+    );
+
+    return {
+      success: true,
+      overview: this.getChfVacationOverview(actor),
     };
   }
 }
