@@ -213,7 +213,7 @@ import {
 
 export { CATALOG_VERSION, CATALOG_UPDATED_AT, REMOVED_CATALOG_IDS };
 
-// Artigos do catálogo oficial da secção (966 artigos únicos extraídos dos ficheiros oficiais de 19-11-2026)
+// Artigos do catálogo oficial da secção (960 artigos únicos extraídos dos ficheiros oficiais de 10-12-2026)
 export const INITIAL_ARTICLES: Article[] = FULL_SECTION_ARTICLES;
 
 

@@ -1,14 +1,12 @@
 import type { Article } from "../src/types/index.ts";
 
-export const CATALOG_VERSION = "2026-11-19";
-export const CATALOG_UPDATED_AT = "2026-11-19T20:40:00.000Z";
+export const CATALOG_VERSION = "2026-12-10";
+export const CATALOG_UPDATED_AT = "2026-12-10T23:19:43.080Z";
 
-// Artigos descontinuados removidos na atualização oficial de 19-11-2026 (13 artigos)
+// Artigos descontinuados removidos nas atualizações oficiais até 10-12-2026 (31 artigos)
 export const REMOVED_CATALOG_IDS: string[] = [
   "art-7655655",
   "art-8610740",
-  "art-5121962",
-  "art-2170414",
   "art-7889326",
   "art-8894240",
   "art-6841391",
@@ -16,11 +14,31 @@ export const REMOVED_CATALOG_IDS: string[] = [
   "art-8650989",
   "art-6998190",
   "art-7390028",
-  "art-7432878",
-  "art-7371295"
+  "art-7371295",
+  "art-7221212",
+  "art-2466879",
+  "art-7740936",
+  "art-2961532",
+  "art-2076492",
+  "art-7174691",
+  "art-7558973",
+  "art-7619078",
+  "art-2471513",
+  "art-4276377",
+  "art-2076622",
+  "art-7049711",
+  "art-8510908",
+  "art-8898273",
+  "art-8656503",
+  "art-8656506",
+  "art-7030204",
+  "art-5669306",
+  "art-2087223",
+  "art-5610120",
+  "art-9046279"
 ];
 
-// Catálogo oficial completo extraído dos 6 ficheiros de Barcode da secção (966 artigos únicos — 19-11-2026)
+// Catálogo oficial completo extraído dos 6 ficheiros de Barcode da secção (960 artigos únicos — 10-12-2026)
 export const FULL_SECTION_ARTICLES: Article[] = [
   {
     "id": "art-2597619",
@@ -56,26 +74,37 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-7221212",
-    "sku": "7221212",
-    "description": "LARANJA CAL. 70/85 CNT KG",
-    "unit": "KG",
-    "barcode": "2651171000000",
+    "id": "art-8714506",
+    "sku": "8714506",
+    "description": "LARANJA CITRINOS ALGARVE IGP 5/6/7 2 KG",
+    "unit": "EA",
+    "barcode": "5601312187769",
     "category": "Frutas",
     "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-19T20:40:00.000Z"
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
-    "id": "art-2466879",
-    "sku": "2466879",
-    "description": "LARANJA CNT CAL. 5/6/7 EMB. 2 KG",
-    "unit": "EA",
-    "barcode": "5601312111450",
+    "id": "art-2507240",
+    "sku": "2507240",
+    "description": "LARANJA CITRINOS DO ALGARVE IGP 75/90 KG",
+    "unit": "KG",
+    "barcode": "2625275000000",
     "category": "Frutas",
     "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
+  },
+  {
+    "id": "art-8390337",
+    "sku": "8390337",
+    "description": "LARANJA PINK 1.5 KG",
+    "unit": "EA",
+    "barcode": "8436555162474",
+    "category": "Frutas",
+    "active": true,
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-5702769",
@@ -122,6 +151,17 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
+    "id": "art-7036356",
+    "sku": "7036356",
+    "description": "CLEMENTINA CITR DO ALGARVE IGP 2/3 1 KG",
+    "unit": "EA",
+    "barcode": "5601312188452",
+    "category": "Frutas",
+    "active": true,
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
+  },
+  {
     "id": "art-9029954",
     "sku": "9029954",
     "description": "CLEMENTINA COM FOLHA 750G",
@@ -131,17 +171,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "active": true,
     "createdAt": "2026-11-19T20:40:00.000Z",
     "updatedAt": "2026-11-19T20:40:00.000Z"
-  },
-  {
-    "id": "art-7740936",
-    "sku": "7740936",
-    "description": "CLEMENTINA/ /MANDARINA 750 G",
-    "unit": "EA",
-    "barcode": "5608115830021",
-    "category": "Frutas",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
     "id": "art-2165762",
@@ -298,6 +327,17 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-19T20:40:00.000Z"
   },
   {
+    "id": "art-7414366",
+    "sku": "7414366",
+    "description": "NECTARINA CNT CAL B/A KG",
+    "unit": "KG",
+    "barcode": "2651315000000",
+    "category": "Frutas",
+    "active": true,
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
+  },
+  {
     "id": "art-2562261",
     "sku": "2562261",
     "description": "PESSEGO PARAGUAYO CNT C A/AA KG",
@@ -309,15 +349,15 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-2961532",
-    "sku": "2961532",
-    "description": "PESSEGO ROER AMARELO 70+ CNT KG",
+    "id": "art-7414222",
+    "sku": "7414222",
+    "description": "PESSEGO VERMELHO CAL.A/AA CNT KG",
     "unit": "KG",
-    "barcode": "2623514000000",
+    "barcode": "2651314000000",
     "category": "Frutas",
     "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-2076482",
@@ -441,17 +481,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-2076492",
-    "sku": "2076492",
-    "description": "FIGO CNT KG",
-    "unit": "KG",
-    "barcode": "2615870000000",
-    "category": "Frutas",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
     "id": "art-8612229",
     "sku": "8612229",
     "description": "ABACAXI CAL. 7 KG MP",
@@ -507,6 +536,17 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-19T20:40:00.000Z"
   },
   {
+    "id": "art-9066418",
+    "sku": "9066418",
+    "description": "KIWI CNT 500 G",
+    "unit": "EA",
+    "barcode": "5601312190158",
+    "category": "Frutas",
+    "active": true,
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
+  },
+  {
     "id": "art-7640212",
     "sku": "7640212",
     "description": "KIWI GOLD ZESPRI 500 G",
@@ -551,17 +591,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-7174691",
-    "sku": "7174691",
-    "description": "KIWI ZESPRI KG",
-    "unit": "KG",
-    "barcode": "2651148000000",
-    "category": "Frutas",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
     "id": "art-2504465",
     "sku": "2504465",
     "description": "MANGA AVIÃO PALMER KG",
@@ -600,17 +629,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "description": "PAPAIA DE AVIÃO INTEIRA CNT KG",
     "unit": "KG",
     "barcode": "2603111000000",
-    "category": "Frutas",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
-    "id": "art-7558973",
-    "sku": "7558973",
-    "description": "ABACATE DO ALGARVE SACO 500 G",
-    "unit": "EA",
-    "barcode": "5608115840020",
     "category": "Frutas",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
@@ -727,15 +745,26 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-7619078",
-    "sku": "7619078",
-    "description": "LITCHI 250 G",
-    "unit": "EA",
-    "barcode": "5601312878261",
+    "id": "art-5121962",
+    "sku": "5121962",
+    "description": "KUMQUAT CNT KG",
+    "unit": "KG",
+    "barcode": "2650012000000",
     "category": "Frutas",
     "active": true,
-    "createdAt": "2026-11-19T20:40:00.000Z",
-    "updatedAt": "2026-11-19T20:40:00.000Z"
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
+  },
+  {
+    "id": "art-2076512",
+    "sku": "2076512",
+    "description": "LITCHI CNT KG",
+    "unit": "KG",
+    "barcode": "2650119000000",
+    "category": "Frutas",
+    "active": true,
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-4996376",
@@ -859,15 +888,15 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-2471513",
-    "sku": "2471513",
-    "description": "MORANGO EMB. 500 GR",
+    "id": "art-5845080",
+    "sku": "5845080",
+    "description": "MORANGO 400 G",
     "unit": "EA",
-    "barcode": "5601312884989",
+    "barcode": "5601312883999",
     "category": "Frutas",
     "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-8794312",
@@ -1035,17 +1064,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-4276377",
-    "sku": "4276377",
-    "description": "MACA GOLDEN CAL. 65/70 1 KG IMP",
-    "unit": "EA",
-    "barcode": "5601312117070",
-    "category": "Frutas",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
     "id": "art-8639500",
     "sku": "8639500",
     "description": "MAÇÃ GOLDEN NACIONAL SR 63/73 1 KG",
@@ -1092,13 +1110,13 @@ export const FULL_SECTION_ARTICLES: Article[] = [
   {
     "id": "art-2076529",
     "sku": "2076529",
-    "description": "MACA BRAVO ESMOLFE CNT CAL. 65/75 KG",
+    "description": "MACA BRAVO ESMOLFE CNT CAL. 60/70 KG",
     "unit": "KG",
     "barcode": "2615885000000",
     "category": "Frutas",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-8069486",
@@ -1147,24 +1165,24 @@ export const FULL_SECTION_ARTICLES: Article[] = [
   {
     "id": "art-7683320",
     "sku": "7683320",
-    "description": "MAÇÃ REINETA ALCOBAÇA IGP SR 70/80 1 KG",
+    "description": "MAÇÃ REINETA NACIONAL SR 70/80 1 KG",
     "unit": "EA",
     "barcode": "5601312878285",
     "category": "Frutas",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-7848860",
     "sku": "7848860",
-    "description": "MAÇÃ REINETA ALCOBAÇA IGP SR 80/90 KG",
+    "description": "MAÇÃ REINETA NACIONAL SR 75/90 KG",
     "unit": "KG",
     "barcode": "2650693000000",
     "category": "Frutas",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-7853373",
@@ -1255,22 +1273,22 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
+    "id": "art-2170414",
+    "sku": "2170414",
+    "description": "UVA RED GLOBE C/GRAINHA CNT KG",
+    "unit": "KG",
+    "barcode": "2604636000000",
+    "category": "Frutas",
+    "active": true,
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
+  },
+  {
     "id": "art-5584954",
     "sku": "5584954",
     "description": "UVA BRANCA S/ GRAIN VALE ROSA 400 G",
     "unit": "EA",
     "barcode": "5609489876776",
-    "category": "Frutas",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
-    "id": "art-2076622",
-    "sku": "2076622",
-    "description": "UVA BRANCA S/ GRAINHA CNT KG",
-    "unit": "KG",
-    "barcode": "2615483000000",
     "category": "Frutas",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
@@ -1330,17 +1348,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
     "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
-    "id": "art-7049711",
-    "sku": "7049711",
-    "description": "CX FRUTAS E LEGUMES ZER0%D",
-    "unit": "EA",
-    "barcode": "5601312882114",
-    "category": "Frutas",
-    "active": true,
-    "createdAt": "2026-11-19T20:40:00.000Z",
-    "updatedAt": "2026-11-19T20:40:00.000Z"
   },
   {
     "id": "art-8154262",
@@ -1959,17 +1966,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-8510908",
-    "sku": "8510908",
-    "description": "PEPINO DO ALGARVE KG",
-    "unit": "KG",
-    "barcode": "2650918000000",
-    "category": "Legumes",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
     "id": "art-2076738",
     "sku": "2076738",
     "description": "BERINGELA CNT KG",
@@ -2514,17 +2510,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "description": "TOMATE ZER0%D 1KG",
     "unit": "EA",
     "barcode": "5609014017902",
-    "category": "Legumes",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
-    "id": "art-8898273",
-    "sku": "8898273",
-    "description": "TOMATE CORAÇÃO BOI AMARELO CNT KG",
-    "unit": "KG",
-    "barcode": "2650953000000",
     "category": "Legumes",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
@@ -3228,11 +3213,11 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "sku": "9055605",
     "description": "BATATA BABY AZEITE ERVAS AROMATICAS 310G",
     "unit": "EA",
-    "barcode": "8436590121610",
+    "barcode": "8436590121733",
     "category": "Especialidades",
     "active": true,
     "createdAt": "2026-11-19T20:40:00.000Z",
-    "updatedAt": "2026-11-19T20:40:00.000Z"
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-8111247",
@@ -5468,17 +5453,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-8656503",
-    "sku": "8656503",
-    "description": "COCO JOVEM CHIPS GEN 40G",
-    "unit": "EA",
-    "barcode": "8437015393063",
-    "category": "Especialidades",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
     "id": "art-8820867",
     "sku": "8820867",
     "description": "FRAMBOESA LIOFILIZADA SUMMMER 11G",
@@ -5858,17 +5832,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "description": "PESSEGO DESIDRATRADO SUN. DELIGHTS 100G",
     "unit": "EA",
     "barcode": "7090046314134",
-    "category": "Especialidades",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
-    "id": "art-8656506",
-    "sku": "8656506",
-    "description": "RAIZ LOTO CHIPS GEN 40G",
-    "unit": "EA",
-    "barcode": "8437015393353",
     "category": "Especialidades",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
@@ -7360,22 +7323,22 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-7029183",
-    "sku": "7029183",
+    "id": "art-8117176",
+    "sku": "8117176",
     "description": "PISTACHIO TOR.C/CASCA C/SAL CNT 200G",
     "unit": "EA",
-    "barcode": "5601312882275",
+    "barcode": "5601312876458",
     "category": "Especialidades",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-8117176",
-    "sku": "8117176",
+    "id": "art-7029183",
+    "sku": "7029183",
     "description": "PISTACHIO TOR.C/CASCA C/SAL CNT 200G",
     "unit": "EA",
-    "barcode": "5601312876458",
+    "barcode": "5601312882275",
     "category": "Especialidades",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
@@ -7514,22 +7477,22 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-7003284",
-    "sku": "7003284",
+    "id": "art-8117186",
+    "sku": "8117186",
     "description": "SEMENTES CHIA CNT 200G",
     "unit": "EA",
-    "barcode": "5601312881612",
+    "barcode": "5601312876533",
     "category": "Especialidades",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-8117186",
-    "sku": "8117186",
+    "id": "art-7003284",
+    "sku": "7003284",
     "description": "SEMENTES CHIA CNT 200G",
     "unit": "EA",
-    "barcode": "5601312876533",
+    "barcode": "5601312881612",
     "category": "Especialidades",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
@@ -7640,17 +7603,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "description": "SEMENTES LINHAÇA CASTANHA EUROCH 10X1KG",
     "unit": "EA",
     "barcode": "5604975016384",
-    "category": "Especialidades",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
-    "id": "art-7030204",
-    "sku": "7030204",
-    "description": "SEMENTES LINHAÇA CNT 200G",
-    "unit": "EA",
-    "barcode": "5601312881582",
     "category": "Especialidades",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
@@ -8658,17 +8610,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-5669306",
-    "sku": "5669306",
-    "description": "MANGA CORTADA SUPREME 200G",
-    "unit": "EA",
-    "barcode": "5609092017054",
-    "category": "Especialidades",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
     "id": "art-9002666",
     "sku": "9002666",
     "description": "MANGA SUPREME 500G",
@@ -8823,17 +8764,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-2087223",
-    "sku": "2087223",
-    "description": "MELAO BIO EMB. KG PM",
-    "unit": "KG",
-    "barcode": "2623426000000",
-    "category": "Frutas Bio",
-    "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
-  },
-  {
     "id": "art-8900520",
     "sku": "8900520",
     "description": "ABACAXI BIO KG PM",
@@ -8865,6 +8795,17 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
     "updatedAt": "2026-11-07T00:00:00.000Z"
+  },
+  {
+    "id": "art-7432878",
+    "sku": "7432878",
+    "description": "KIWI BIO ZESPRI 500G",
+    "unit": "EA",
+    "barcode": "5606999034733",
+    "category": "Frutas Bio",
+    "active": true,
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-7379331",
@@ -8981,11 +8922,11 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "sku": "8501864",
     "description": "MAÇÃ PINK LADY BIO 600 G",
     "unit": "EA",
-    "barcode": "5604764309833",
+    "barcode": "3700476618415",
     "category": "Frutas Bio",
     "active": true,
     "createdAt": "2026-11-19T20:40:00.000Z",
-    "updatedAt": "2026-11-19T20:40:00.000Z"
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-7439666",
@@ -9021,15 +8962,15 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-5610120",
-    "sku": "5610120",
-    "description": "UVA BRANCA S/ GR BIO 500 G",
+    "id": "art-9066469",
+    "sku": "9066469",
+    "description": "UVA BRANCA S/GRAINHA BIOLÓGICA 400 G",
     "unit": "EA",
-    "barcode": "5601312218371",
+    "barcode": "8713037005116",
     "category": "Frutas Bio",
     "active": true,
-    "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-8121696",
@@ -9078,13 +9019,13 @@ export const FULL_SECTION_ARTICLES: Article[] = [
   {
     "id": "art-8784413",
     "sku": "8784413",
-    "description": "ALFACE BIO 300G",
+    "description": "ALFACE BIO 200G",
     "unit": "EA",
     "barcode": "5601312188100",
     "category": "Legumes Bio",
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
-    "updatedAt": "2026-11-07T00:00:00.000Z"
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-2086889",
@@ -9470,6 +9411,17 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
     "updatedAt": "2026-11-07T00:00:00.000Z"
+  },
+  {
+    "id": "art-7308847",
+    "sku": "7308847",
+    "description": "GRELO DE NABO BIO EMB. KG",
+    "unit": "KG",
+    "barcode": "2651010000000",
+    "category": "Legumes Bio",
+    "active": true,
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-7382588",
@@ -9901,17 +9853,6 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "updatedAt": "2026-11-07T00:00:00.000Z"
   },
   {
-    "id": "art-9046279",
-    "sku": "9046279",
-    "description": "MANJERICÃO ROXO BIO VASO UN",
-    "unit": "EA",
-    "barcode": "5601312190035",
-    "category": "Especialidades Bio",
-    "active": true,
-    "createdAt": "2026-11-19T20:40:00.000Z",
-    "updatedAt": "2026-11-19T20:40:00.000Z"
-  },
-  {
     "id": "art-5562823",
     "sku": "5562823",
     "description": "OREGÃOS BIO CNT VASO UN",
@@ -9943,6 +9884,17 @@ export const FULL_SECTION_ARTICLES: Article[] = [
     "active": true,
     "createdAt": "2026-11-07T00:00:00.000Z",
     "updatedAt": "2026-11-07T00:00:00.000Z"
+  },
+  {
+    "id": "art-9065849",
+    "sku": "9065849",
+    "description": "SALSA FRISADA CNT BIO VASO",
+    "unit": "EA",
+    "barcode": "5601312190141",
+    "category": "Especialidades Bio",
+    "active": true,
+    "createdAt": "2026-12-10T23:19:43.080Z",
+    "updatedAt": "2026-12-10T23:19:43.080Z"
   },
   {
     "id": "art-5562758",

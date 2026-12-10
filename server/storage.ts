@@ -1459,7 +1459,7 @@ class StorageManager {
           this.ensurePdeHistoryAndCleanup(p);
         });
 
-        // Reconciliar catálogo oficial com a versão mais recente extraída dos 6 ficheiros PDF de Barcode (19-11-2026)
+        // Reconciliar catálogo oficial com a versão mais recente extraída dos 6 ficheiros PDF de Barcode (10-12-2026)
         const catalogStats = this.reconcileOfficialCatalog();
         if (catalogStats.changed) {
           this.logAudit(
@@ -1895,7 +1895,7 @@ class StorageManager {
           changed = true;
         }
 
-        // 2. Artigos do catálogo (preservar edições manuais posteriores, sem deixar a nuvem antiga reverter o catálogo 2026-11-19)
+        // 2. Artigos do catálogo (preservar edições manuais posteriores, sem deixar a nuvem antiga reverter o catálogo 2026-12-10)
         if (remote.articles && remote.articles.length > 0) {
           const artMap = new Map(this.store.articles.map(a => [a.id, a]));
           for (const ra of remote.articles) {
