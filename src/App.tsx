@@ -269,12 +269,15 @@ export default function App() {
     } else if (tab === 'admin' && currentUser?.role !== 'ADMIN') {
       // Apenas Administrador principal pode aceder à aba de administração
       return;
+    } else if (tab === 'ferias_chf' && currentUser?.role !== 'ADMIN_2') {
+      // Apenas Administrador 2 pode aceder à aba FÉRIAS CHF
+      return;
     } else if (
-      (tab === 'relatorio' || tab === 'ferias_chf') &&
+      tab === 'relatorio' &&
       currentUser?.role !== 'ADMIN' &&
       currentUser?.role !== 'ADMIN_2'
     ) {
-      // Apenas Administrador e Administrador 2 podem aceder a relatórios e FÉRIAS CHF
+      // Apenas Administrador e Administrador 2 podem aceder a relatórios
       return;
     }
     setActiveTab(tab);
@@ -288,8 +291,10 @@ export default function App() {
       }
     } else if (activeTab === 'admin' && currentUser?.role !== 'ADMIN') {
       setActiveTab('tarefas');
+    } else if (activeTab === 'ferias_chf' && currentUser?.role !== 'ADMIN_2') {
+      setActiveTab('tarefas');
     } else if (
-      (activeTab === 'relatorio' || activeTab === 'ferias_chf') &&
+      activeTab === 'relatorio' &&
       currentUser?.role !== 'ADMIN' &&
       currentUser?.role !== 'ADMIN_2'
     ) {
@@ -353,7 +358,7 @@ export default function App() {
           <VacationsView currentUser={currentUser} />
         )}
 
-        {activeTab === 'ferias_chf' && (currentUser.role === 'ADMIN_2' || currentUser.role === 'ADMIN') && (
+        {activeTab === 'ferias_chf' && currentUser.role === 'ADMIN_2' && (
           <ChfVacationsView currentUser={currentUser} />
         )}
 

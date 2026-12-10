@@ -1261,8 +1261,8 @@ app.patch('/api/vacations/collaborators/:id', authenticateToken, requireRole(['A
   });
 }, { label: 'vacations:update-collaborator' }));
 
-// 15. Férias CHF 2027 (Chefias Frescos Cascais — Marcação exclusiva ADMIN_2)
-app.get('/api/chf-vacations/overview', authenticateToken, requireRole(['ADMIN_2', 'ADMIN']), limited((req, res) => {
+// 15. Férias CHF 2027 (Chefias Frescos Cascais — Acesso e marcação exclusivos ADMIN_2)
+app.get('/api/chf-vacations/overview', authenticateToken, requireRole(['ADMIN_2']), limited((req, res) => {
   return res.json(storage.getChfVacationOverview(req.user!));
 }, { label: 'chf-vacations:overview' }));
 
