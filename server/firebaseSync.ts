@@ -773,45 +773,100 @@ export async function loadAuditsFromFirestore(): Promise<AuditLog[]> {
   }
 }
 
+export type GestorDataREventCollection = 'statistics' | 'gestor_data_r_events';
+
 export interface FirestoreGestorDataREventDoc {
   id: string;
+  collectionName: GestorDataREventCollection;
   data: Record<string, unknown>;
 }
 
+let gestorDataRCollectionDeniedUntil = 0;
+
+function isPermissionDeniedError(err: unknown): boolean {
+  const code = String((err as any)?.code || '').toLowerCase();
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    code.includes('permission-denied') ||
+    msg.includes('permission_denied') ||
+    msg.includes('missing or insufficient permissions')
+  );
+}
+
 /**
- * Lê eventos pendentes (processed == false) da coleção partilhada 'gestor_data_r_events' no Firestore.
+ * Lê eventos pendentes da integração Gestor de Data R no Firestore:
+ * 1) Coleção 'statistics' com docType == 'GESTOR_DATA_R_EVENT' (funciona de imediato nas regras existentes)
+ * 2) Coleção 'gestor_data_r_events' com processed == false (compatibilidade direta se regras atualizadas)
  */
 export async function loadPendingGestorDataREventsFromFirestore(): Promise<FirestoreGestorDataREventDoc[]> {
   if (isFirestoreInQuotaBackoff()) return [];
   const firestore = initFirebase();
   if (!firestore) return [];
 
+  const results: FirestoreGestorDataREventDoc[] = [];
+
+  // 1) Fonte primária: coleção 'statistics' (sempre permitida nas regras do Firestore já publicadas)
   try {
-    const q = query(
-      collection(firestore, 'gestor_data_r_events'),
-      where('processed', '==', false)
+    const statsQuery = query(
+      collection(firestore, 'statistics'),
+      where('docType', '==', 'GESTOR_DATA_R_EVENT')
     );
-    const snap = await withTimeout(
-      getDocs(q),
+    const statsSnap = await withTimeout(
+      getDocs(statsQuery),
       FIRESTORE_OP_TIMEOUT_MS,
-      'loadPendingGestorDataREventsFromFirestore',
+      'loadPendingGestorDataREvents(statistics)',
       null
     );
-    if (!snap) return [];
-
-    const results: FirestoreGestorDataREventDoc[] = [];
-    snap.forEach(d => {
-      results.push({ id: d.id, data: (d.data() || {}) as Record<string, unknown> });
-    });
-    return results;
+    if (statsSnap) {
+      statsSnap.forEach(d => {
+        const data = (d.data() || {}) as Record<string, unknown>;
+        if (data.processed !== true) {
+          results.push({ id: d.id, collectionName: 'statistics', data });
+        }
+      });
+    }
   } catch (err) {
-    noteFirestoreError('loadPendingGestorDataREventsFromFirestore', err);
-    return [];
+    noteFirestoreError('loadPendingGestorDataREvents(statistics)', err);
   }
+
+  // 2) Fonte secundária: coleção dedicada 'gestor_data_r_events' (isolada para não bloquear 'statistics' se as regras ainda não tiverem sido publicadas)
+  if (Date.now() >= gestorDataRCollectionDeniedUntil) {
+    try {
+      const legacyQuery = query(
+        collection(firestore, 'gestor_data_r_events'),
+        where('processed', '==', false)
+      );
+      const legacySnap = await withTimeout(
+        getDocs(legacyQuery),
+        FIRESTORE_OP_TIMEOUT_MS,
+        'loadPendingGestorDataREvents(gestor_data_r_events)',
+        null
+      );
+      if (legacySnap) {
+        legacySnap.forEach(d => {
+          const data = (d.data() || {}) as Record<string, unknown>;
+          if (data.processed !== true) {
+            results.push({ id: d.id, collectionName: 'gestor_data_r_events', data });
+          }
+        });
+      }
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        gestorDataRCollectionDeniedUntil = Date.now() + 10 * 60 * 1000;
+        console.warn(
+          '[Firebase] Coleção "gestor_data_r_events" bloqueada pelas regras do Firestore; a usar "statistics" (docType="GESTOR_DATA_R_EVENT").'
+        );
+      } else {
+        noteFirestoreError('loadPendingGestorDataREvents(gestor_data_r_events)', err);
+      }
+    }
+  }
+
+  return results;
 }
 
 /**
- * Marca um documento de evento em 'gestor_data_r_events' como processado para evitar duplicação.
+ * Marca um documento de evento no Firestore como processado para evitar duplicação e poupar leituras.
  */
 export async function markGestorDataREventProcessedInFirestore(
   docId: string,
@@ -819,34 +874,41 @@ export async function markGestorDataREventProcessedInFirestore(
     status: 'PROCESSED' | 'IGNORED' | 'LOCKED' | 'INVALID';
     updatedCount?: number;
     note?: string;
-  }
+  },
+  collectionName: GestorDataREventCollection = 'statistics'
 ): Promise<boolean> {
   if (isFirestoreInQuotaBackoff()) return false;
   const firestore = initFirebase();
   if (!firestore) return false;
 
   try {
+    const updatePayload: Record<string, unknown> = {
+      processed: true,
+      processedAt: new Date().toISOString(),
+      processedStatus: summary.status,
+      processedUpdatedCount: summary.updatedCount ?? 0,
+      processedNote: summary.note || '',
+    };
+    if (collectionName === 'statistics') {
+      updatePayload.docType = 'GESTOR_DATA_R_EVENT_PROCESSED';
+    }
+
     return await withTimeout(
       setDoc(
-        doc(firestore, 'gestor_data_r_events', docId),
-        {
-          processed: true,
-          processedAt: new Date().toISOString(),
-          processedStatus: summary.status,
-          processedUpdatedCount: summary.updatedCount ?? 0,
-          processedNote: summary.note || '',
-        },
+        doc(firestore, collectionName, docId),
+        updatePayload,
         { merge: true }
       ).then(() => true),
       FIRESTORE_OP_TIMEOUT_MS,
-      `markGestorDataREventProcessed(${docId})`,
+      `markGestorDataREventProcessed(${collectionName}/${docId})`,
       false
     );
   } catch (err) {
-    noteFirestoreError(`markGestorDataREventProcessed(${docId})`, err);
+    noteFirestoreError(`markGestorDataREventProcessed(${collectionName}/${docId})`, err);
     return false;
   }
 }
+
 
 
 

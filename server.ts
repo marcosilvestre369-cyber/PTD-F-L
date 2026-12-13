@@ -1321,9 +1321,15 @@ function gestorDataRCors(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
+function cleanIntegrationEnvValue(value: string | undefined): string {
+  if (!value) return '';
+  return value.trim().replace(/^['"]+|['"]+$/g, '').trim();
+}
+
 function authenticateGestorDataR(req: Request, res: Response, next: NextFunction) {
-  const configuredSecret = (process.env.GESTOR_DATA_R_WEBHOOK_SECRET || '').trim();
+  const configuredSecret = cleanIntegrationEnvValue(process.env.GESTOR_DATA_R_WEBHOOK_SECRET);
   if (!configuredSecret) {
+    console.warn('[GestorDataR] Pedido webhook recebido, mas GESTOR_DATA_R_WEBHOOK_SECRET não está configurado.');
     return res.status(503).json({
       error:
         'Integração Gestor de Data R não configurada no servidor (defina GESTOR_DATA_R_WEBHOOK_SECRET nas variáveis de ambiente).',
@@ -1342,6 +1348,7 @@ function authenticateGestorDataR(req: Request, res: Response, next: NextFunction
   const providedSecret = headerSecret || bearerSecret;
 
   if (!verifyTimingSafeSecret(configuredSecret, providedSecret)) {
+    console.warn('[GestorDataR] Pedido webhook rejeitado (401): segredo inválido ou ausente.');
     return res.status(401).json({ error: 'Segredo de integração inválido ou em falta.' });
   }
 
@@ -1370,14 +1377,21 @@ app.post(
   limited(async (req, res) => {
     const parsed = parseGestorDataREventPayload(req.body);
     if (!parsed.ok) {
+      console.warn(`[GestorDataR] Payload webhook inválido (400): ${parsed.error}`);
       return res.status(400).json({ error: parsed.error });
     }
 
     const result = await storage.applyGestorDataREvent(parsed.data);
     if (!result.success) {
+      console.warn(
+        `[GestorDataR] Evento webhook não aplicado (${result.statusCode || 400}): ${result.error}`
+      );
       return res.status(result.statusCode || 400).json({ error: result.error });
     }
 
+    console.log(
+      `[GestorDataR] Webhook ${parsed.data.event} (${result.date}): ${result.updatedCount} atualizada(s), ${result.alreadyCompletedCount} já feita(s), ${result.matchingDayTasksCount} tarefa(s) alvo no dia.`
+    );
     return res.json(result);
   }, { label: 'integration:gestor-data-r:events' })
 );

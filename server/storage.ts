@@ -6824,6 +6824,7 @@ class StorageManager {
     event?: ParsedGestorDataREvent['event'];
     date?: string;
     matchMode?: 'COLLABORATOR' | 'DAY_FALLBACK' | 'ALL';
+    matchingDayTasksCount?: number;
     updatedCount?: number;
     alreadyCompletedCount?: number;
     skippedNonPendingCount?: number;
@@ -6977,6 +6978,7 @@ class StorageManager {
       event: payload.event,
       date: targetDate,
       matchMode,
+      matchingDayTasksCount: matchingDayTasks.length,
       updatedCount: updatedTasks.length,
       alreadyCompletedCount,
       skippedNonPendingCount,
@@ -6999,7 +7001,7 @@ class StorageManager {
     if (!getFirebaseConfigInfo().projectId) return 0;
     const now = Date.now();
     if (this.isSyncingGestorDataR) return 0;
-    if (!force && now - this.lastGestorDataRSyncAt < 10000) return 0;
+    if (!force && now - this.lastGestorDataRSyncAt < 3000) return 0;
 
     this.isSyncingGestorDataR = true;
     this.lastGestorDataRSyncAt = now;
@@ -7007,36 +7009,62 @@ class StorageManager {
 
     try {
       const pendingDocs = await loadPendingGestorDataREventsFromFirestore();
+      if (pendingDocs.length > 0) {
+        console.log(`[GestorDataR] Encontrados ${pendingDocs.length} evento(s) pendente(s) no Firestore.`);
+      }
       for (const docItem of pendingDocs) {
         const parsed = parseGestorDataREventPayload(docItem.data);
         if (!parsed.ok) {
-          await markGestorDataREventProcessedInFirestore(docItem.id, {
-            status: 'INVALID',
-            note: parsed.error,
-          });
+          console.warn(
+            `[GestorDataR] Evento inválido (${docItem.collectionName}/${docItem.id}): ${parsed.error}`
+          );
+          await markGestorDataREventProcessedInFirestore(
+            docItem.id,
+            {
+              status: 'INVALID',
+              note: parsed.error,
+            },
+            docItem.collectionName
+          );
           continue;
         }
 
         const result = await this.applyGestorDataREvent(parsed.data);
         if (!result.success) {
-          await markGestorDataREventProcessedInFirestore(docItem.id, {
-            status: result.statusCode === 409 ? 'LOCKED' : 'IGNORED',
-            note: result.error,
-          });
+          console.warn(
+            `[GestorDataR] Evento bloqueado/ignorado (${docItem.collectionName}/${docItem.id}): ${result.error}`
+          );
+          await markGestorDataREventProcessedInFirestore(
+            docItem.id,
+            {
+              status: result.statusCode === 409 ? 'LOCKED' : 'IGNORED',
+              note: result.error,
+            },
+            docItem.collectionName
+          );
           continue;
         }
 
         const updatedCount = result.updatedCount || 0;
         const alreadyCompleted = result.alreadyCompletedCount || 0;
+        const matchingCount = result.matchingDayTasksCount || 0;
         totalTasksUpdated += updatedCount;
 
-        // Só marcar como processado se já existiam tarefas para o dia (ou se não era dia futuro/sem escala carregada)
+        console.log(
+          `[GestorDataR] Firestore ${docItem.collectionName}/${docItem.id} -> ${parsed.data.event} (${result.date}): ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s), ${matchingCount} tarefa(s) alvo no dia.`
+        );
+
+        // Só marcar como processado se já existiam tarefas para o dia (caso contrário mantém pendente até a escala ser carregada)
         if (updatedCount > 0 || alreadyCompleted > 0 || (result.skippedNonPendingCount || 0) > 0) {
-          await markGestorDataREventProcessedInFirestore(docItem.id, {
-            status: 'PROCESSED',
-            updatedCount,
-            note: `${parsed.data.event} em ${result.date}: ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s).`,
-          });
+          await markGestorDataREventProcessedInFirestore(
+            docItem.id,
+            {
+              status: 'PROCESSED',
+              updatedCount,
+              note: `${parsed.data.event} em ${result.date}: ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s).`,
+            },
+            docItem.collectionName
+          );
         }
       }
     } catch (err) {

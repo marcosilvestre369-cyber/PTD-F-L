@@ -25,6 +25,28 @@ const ADD_DATE_ALIASES = new Set([
   'ADD_EXPIRY',
   'VERIFICAR_RS',
   'VERIFICAR_VALIDADES',
+  'ADD_R',
+  'ADD_RS',
+  'ADICIONAR_R',
+  'ADICIONAR_RS',
+  'NOVO_R',
+  'NOVOS_RS',
+  'R_ADICIONADO',
+  'RS_ADICIONADO',
+  'REGISTAR_R',
+  'REGISTAR_RS',
+  'REGISTRAR_R',
+  'REGISTRAR_RS',
+  'CREATE_R',
+  'CREATE_DATE',
+  'ADD_ARTICLE',
+  'ADICIONAR_ARTIGO',
+  'NOVO_ARTIGO',
+  'ARTIGO_ADICIONADO',
+  'ADD_ITEM',
+  'ADICIONAR_ITEM',
+  'VALIDADE',
+  'DATA',
 ]);
 
 const TREAT_R_ALIASES = new Set([
@@ -37,6 +59,17 @@ const TREAT_R_ALIASES = new Set([
   'DEPRECIADO',
   'DEPRECIADOS',
   'TREAT_EXPIRY',
+  'TRATADO',
+  'TRATAR',
+  'RESOLVER_R',
+  'RESOLVER_RS',
+  'R_RESOLVIDO',
+  'CONCLUIR_R',
+  'CONCLUIR_RS',
+  'DEPRECIAR',
+  'MARK_TREATED',
+  'TREAT_ARTICLE',
+  'TRATAR_ARTIGO',
 ]);
 
 export function normalizeIntegrationText(value: string): string {
@@ -48,7 +81,11 @@ export function normalizeIntegrationText(value: string): string {
     .trim();
 }
 
-function sanitizeOptionalString(raw: unknown, maxLength: number): { valid: boolean; value?: string } {
+function sanitizeOptionalString(
+  raw: unknown,
+  maxLength: number,
+  options?: { truncate?: boolean }
+): { valid: boolean; value?: string } {
   if (raw === undefined || raw === null || raw === '') {
     return { valid: true, value: undefined };
   }
@@ -63,6 +100,9 @@ function sanitizeOptionalString(raw: unknown, maxLength: number): { valid: boole
     return { valid: true, value: undefined };
   }
   if (cleaned.length > maxLength) {
+    if (options?.truncate) {
+      return { valid: true, value: cleaned.slice(0, maxLength).trim() };
+    }
     return { valid: false };
   }
   return { valid: true, value: cleaned };
@@ -78,6 +118,90 @@ function isValidIsoDate(dateStr: string): boolean {
     dt.getUTCMonth() === m - 1 &&
     dt.getUTCDate() === d
   );
+}
+
+function formatDateToLisbonYmd(date: Date): string | null {
+  if (Number.isNaN(date.getTime())) return null;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Lisbon',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const year = parts.find(p => p.type === 'year')?.value;
+  const month = parts.find(p => p.type === 'month')?.value;
+  const day = parts.find(p => p.type === 'day')?.value;
+  if (!year || !month || !day) return null;
+  const formatted = `${year}-${month}-${day}`;
+  return isValidIsoDate(formatted) ? formatted : null;
+}
+
+function parseFlexibleDate(raw: unknown): { valid: boolean; value?: string } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { valid: true, value: undefined };
+  }
+
+  if (raw instanceof Date) {
+    const formatted = formatDateToLisbonYmd(raw);
+    return formatted ? { valid: true, value: formatted } : { valid: false };
+  }
+
+  // Suporta objetos Timestamp do Firestore ({ toDate() } ou { seconds / _seconds })
+  if (typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.toDate === 'function') {
+      try {
+        const dt = (obj.toDate as () => Date)();
+        const formatted = dt instanceof Date ? formatDateToLisbonYmd(dt) : null;
+        return formatted ? { valid: true, value: formatted } : { valid: false };
+      } catch {
+        return { valid: false };
+      }
+    }
+    const seconds =
+      typeof obj.seconds === 'number'
+        ? obj.seconds
+        : typeof obj._seconds === 'number'
+        ? obj._seconds
+        : null;
+    if (seconds !== null && Number.isFinite(seconds)) {
+      const formatted = formatDateToLisbonYmd(new Date(seconds * 1000));
+      return formatted ? { valid: true, value: formatted } : { valid: false };
+    }
+    return { valid: false };
+  }
+
+  if (typeof raw !== 'string') {
+    return { valid: false };
+  }
+
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return { valid: true, value: undefined };
+  if (cleaned.length > 40) return { valid: false };
+
+  // 1) Formato exato AAAA-MM-DD
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
+    return isValidIsoDate(cleaned) ? { valid: true, value: cleaned } : { valid: false };
+  }
+
+  // 2) Formato português DD/MM/AAAA ou DD-MM-AAAA
+  const ptMatch = cleaned.match(/^(\d{2})[/-](\d{2})[/-](\d{4})$/);
+  if (ptMatch) {
+    const iso = `${ptMatch[3]}-${ptMatch[2]}-${ptMatch[1]}`;
+    return isValidIsoDate(iso) ? { valid: true, value: iso } : { valid: false };
+  }
+
+  // 3) Timestamp ISO completo (ex: 2026-12-13T10:30:00.000Z ou 2026-12-13 10:30:00)
+  if (/^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/.test(cleaned)) {
+    const parsedDt = new Date(cleaned);
+    const formatted = formatDateToLisbonYmd(parsedDt);
+    return formatted ? { valid: true, value: formatted } : { valid: false };
+  }
+
+  return { valid: false };
 }
 
 export function normalizeGestorDataREventType(raw: unknown): GestorDataREventType | null {
@@ -98,7 +222,13 @@ export function parseGestorDataREventPayload(
   }
 
   const record = body as Record<string, unknown>;
-  const rawEvent = record.event ?? record.type ?? record.action;
+  const rawEvent =
+    record.event ??
+    record.evento ??
+    record.type ??
+    record.tipo ??
+    record.action ??
+    record.acao;
   const event = normalizeGestorDataREventType(rawEvent);
   if (!event) {
     return {
@@ -107,12 +237,22 @@ export function parseGestorDataREventPayload(
     };
   }
 
-  const dateRes = sanitizeOptionalString(record.date ?? record.data, 16);
-  if (!dateRes.valid) {
-    return { ok: false, error: 'Campo "date" inválido.' };
-  }
-  if (dateRes.value && !isValidIsoDate(dateRes.value)) {
-    return { ok: false, error: 'Formato de data inválido. Use AAAA-MM-DD.' };
+  const explicitRawDate = record.date ?? record.data ?? record.eventDate;
+  let parsedDate: string | undefined;
+  if (explicitRawDate !== undefined && explicitRawDate !== null && explicitRawDate !== '') {
+    const dateRes = parseFlexibleDate(explicitRawDate);
+    if (!dateRes.valid) {
+      return { ok: false, error: 'Formato de data inválido. Use AAAA-MM-DD ou DD/MM/AAAA.' };
+    }
+    parsedDate = dateRes.value;
+  } else {
+    const fallbackTimestamp = record.createdAt ?? record.timestamp;
+    if (fallbackTimestamp !== undefined && fallbackTimestamp !== null && fallbackTimestamp !== '') {
+      const tsRes = parseFlexibleDate(fallbackTimestamp);
+      if (tsRes.valid && tsRes.value) {
+        parsedDate = tsRes.value;
+      }
+    }
   }
 
   const mecRes = sanitizeOptionalString(
@@ -125,13 +265,18 @@ export function parseGestorDataREventPayload(
 
   const nameRes = sanitizeOptionalString(
     record.collaboratorName ?? record.colaborador ?? record.userName ?? record.name ?? record.author,
-    120
+    120,
+    { truncate: true }
   );
   if (!nameRes.valid) {
     return { ok: false, error: 'Campo "collaboratorName" inválido.' };
   }
 
-  const articleRes = sanitizeOptionalString(record.article ?? record.artigo ?? record.product, 160);
+  const articleRes = sanitizeOptionalString(
+    record.article ?? record.artigo ?? record.product ?? record.produto,
+    160,
+    { truncate: true }
+  );
   if (!articleRes.valid) {
     return { ok: false, error: 'Campo "article" inválido.' };
   }
@@ -141,7 +286,11 @@ export function parseGestorDataREventPayload(
     return { ok: false, error: 'Campo "sku" inválido.' };
   }
 
-  const detailsRes = sanitizeOptionalString(record.details ?? record.note ?? record.observacao, 200);
+  const detailsRes = sanitizeOptionalString(
+    record.details ?? record.note ?? record.observacao,
+    200,
+    { truncate: true }
+  );
   if (!detailsRes.valid) {
     return { ok: false, error: 'Campo "details" inválido.' };
   }
@@ -164,7 +313,7 @@ export function parseGestorDataREventPayload(
     ok: true,
     data: {
       event,
-      date: dateRes.value,
+      date: parsedDate,
       mecanographicNumber: mecRes.value,
       collaboratorName: nameRes.value,
       article: articleRes.value,
