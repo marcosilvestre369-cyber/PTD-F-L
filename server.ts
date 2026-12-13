@@ -1,10 +1,10 @@
+import 'dotenv/config';
 import fs from 'fs';
 import crypto from 'crypto';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import dotenv from 'dotenv';
 import { storage, getLisbonDateTimeParts, getSuggestedNextWeekLabel } from './server/storage.ts';
 import { getFirebaseConfigInfo } from './server/firebaseSync.ts';
 import { parseScheduleFile } from './server/pdfParser.ts';
@@ -24,8 +24,6 @@ import {
   parseGestorDataREventPayload,
   verifyTimingSafeSecret,
 } from './server/gestorDataRIntegration.ts';
-
-dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -455,7 +453,8 @@ app.get('/api/tasks', authenticateToken, limited(async (req, res) => {
   return res.json(visibleTasks);
 }, { label: 'tasks:list' }));
 
-app.get('/api/tasks/performance', authenticateToken, limited((req, res) => {
+app.get('/api/tasks/performance', authenticateToken, limited(async (req, res) => {
+  await storage.syncPendingGestorDataREventsFromFirestore(false);
   const { date, collaboratorNumber } = req.query as { date?: string; collaboratorNumber?: string };
   const user = req.user!;
   const canViewAll = user.role === 'ADMIN' || user.role === 'ADMIN_2';

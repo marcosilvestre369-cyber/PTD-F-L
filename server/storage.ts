@@ -108,6 +108,7 @@ import {
   loadAuditsFromFirestore,
   loadPendingGestorDataREventsFromFirestore,
   markGestorDataREventProcessedInFirestore,
+  hasExternalGestorDataRFirebaseConfig,
   getFirebaseConfigInfo,
   isFirestoreInQuotaBackoff,
 } from './firebaseSync.ts';
@@ -6837,7 +6838,10 @@ class StorageManager {
       status: TaskStatus;
     }>;
   }> {
-    const targetDate = payload.date || getLisbonDateTimeParts().dateStr;
+    const todayLisbon = getLisbonDateTimeParts().dateStr;
+    // Se a app externa enviar uma data futura (ex: data de validade do artigo), aplicar sempre ao dia de hoje
+    const targetDate =
+      payload.date && payload.date <= todayLisbon ? payload.date : todayLisbon;
 
     if (isTaskStatusLockedForCollaborator(targetDate)) {
       return {
@@ -6994,86 +6998,95 @@ class StorageManager {
   }
 
   private lastGestorDataRSyncAt = 0;
-  private isSyncingGestorDataR = false;
+  private gestorDataRSyncPromise: Promise<number> | null = null;
   private gestorDataRPollTimer: ReturnType<typeof setInterval> | null = null;
 
   public async syncPendingGestorDataREventsFromFirestore(force = false): Promise<number> {
-    if (!getFirebaseConfigInfo().projectId) return 0;
+    const fbInfo = getFirebaseConfigInfo();
+    const hasPrimary = fbInfo.connected || fbInfo.projectId !== 'não configurado';
+    if (!hasPrimary && !hasExternalGestorDataRFirebaseConfig()) return 0;
+    if (this.gestorDataRSyncPromise) {
+      return this.gestorDataRSyncPromise;
+    }
     const now = Date.now();
-    if (this.isSyncingGestorDataR) return 0;
     if (!force && now - this.lastGestorDataRSyncAt < 3000) return 0;
 
-    this.isSyncingGestorDataR = true;
     this.lastGestorDataRSyncAt = now;
-    let totalTasksUpdated = 0;
+    this.gestorDataRSyncPromise = (async () => {
+      let totalTasksUpdated = 0;
+      try {
+        const pendingDocs = await loadPendingGestorDataREventsFromFirestore();
+        if (pendingDocs.length > 0) {
+          console.log(`[GestorDataR] Encontrados ${pendingDocs.length} evento(s) pendente(s) no Firestore.`);
+        }
+        for (const docItem of pendingDocs) {
+          const parsed = parseGestorDataREventPayload(docItem.data);
+          if (!parsed.ok) {
+            console.warn(
+              `[GestorDataR] Evento inválido (${docItem.source}:${docItem.collectionName}/${docItem.id}): ${parsed.error}`
+            );
+            await markGestorDataREventProcessedInFirestore(
+              docItem.id,
+              {
+                status: 'INVALID',
+                note: parsed.error,
+              },
+              docItem.collectionName,
+              docItem.source
+            );
+            continue;
+          }
 
-    try {
-      const pendingDocs = await loadPendingGestorDataREventsFromFirestore();
-      if (pendingDocs.length > 0) {
-        console.log(`[GestorDataR] Encontrados ${pendingDocs.length} evento(s) pendente(s) no Firestore.`);
+          const result = await this.applyGestorDataREvent(parsed.data);
+          if (!result.success) {
+            console.warn(
+              `[GestorDataR] Evento bloqueado/ignorado (${docItem.source}:${docItem.collectionName}/${docItem.id}): ${result.error}`
+            );
+            await markGestorDataREventProcessedInFirestore(
+              docItem.id,
+              {
+                status: result.statusCode === 409 ? 'LOCKED' : 'IGNORED',
+                note: result.error,
+              },
+              docItem.collectionName,
+              docItem.source
+            );
+            continue;
+          }
+
+          const updatedCount = result.updatedCount || 0;
+          const alreadyCompleted = result.alreadyCompletedCount || 0;
+          const matchingCount = result.matchingDayTasksCount || 0;
+          totalTasksUpdated += updatedCount;
+
+          console.log(
+            `[GestorDataR] Firestore ${docItem.source}:${docItem.collectionName}/${docItem.id} -> ${parsed.data.event} (${result.date}): ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s), ${matchingCount} tarefa(s) alvo no dia.`
+          );
+
+          // Só marcar como processado se já existiam tarefas para o dia (caso contrário mantém pendente até a escala ser carregada)
+          if (updatedCount > 0 || alreadyCompleted > 0 || (result.skippedNonPendingCount || 0) > 0) {
+            await markGestorDataREventProcessedInFirestore(
+              docItem.id,
+              {
+                status: 'PROCESSED',
+                updatedCount,
+                note: `${parsed.data.event} em ${result.date}: ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s).`,
+              },
+              docItem.collectionName,
+              docItem.source
+            );
+          }
+        }
+      } catch (err) {
+        console.warn('[GestorDataR] Erro ao processar eventos do Firestore:', err);
+      } finally {
+        this.gestorDataRSyncPromise = null;
       }
-      for (const docItem of pendingDocs) {
-        const parsed = parseGestorDataREventPayload(docItem.data);
-        if (!parsed.ok) {
-          console.warn(
-            `[GestorDataR] Evento inválido (${docItem.collectionName}/${docItem.id}): ${parsed.error}`
-          );
-          await markGestorDataREventProcessedInFirestore(
-            docItem.id,
-            {
-              status: 'INVALID',
-              note: parsed.error,
-            },
-            docItem.collectionName
-          );
-          continue;
-        }
 
-        const result = await this.applyGestorDataREvent(parsed.data);
-        if (!result.success) {
-          console.warn(
-            `[GestorDataR] Evento bloqueado/ignorado (${docItem.collectionName}/${docItem.id}): ${result.error}`
-          );
-          await markGestorDataREventProcessedInFirestore(
-            docItem.id,
-            {
-              status: result.statusCode === 409 ? 'LOCKED' : 'IGNORED',
-              note: result.error,
-            },
-            docItem.collectionName
-          );
-          continue;
-        }
+      return totalTasksUpdated;
+    })();
 
-        const updatedCount = result.updatedCount || 0;
-        const alreadyCompleted = result.alreadyCompletedCount || 0;
-        const matchingCount = result.matchingDayTasksCount || 0;
-        totalTasksUpdated += updatedCount;
-
-        console.log(
-          `[GestorDataR] Firestore ${docItem.collectionName}/${docItem.id} -> ${parsed.data.event} (${result.date}): ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s), ${matchingCount} tarefa(s) alvo no dia.`
-        );
-
-        // Só marcar como processado se já existiam tarefas para o dia (caso contrário mantém pendente até a escala ser carregada)
-        if (updatedCount > 0 || alreadyCompleted > 0 || (result.skippedNonPendingCount || 0) > 0) {
-          await markGestorDataREventProcessedInFirestore(
-            docItem.id,
-            {
-              status: 'PROCESSED',
-              updatedCount,
-              note: `${parsed.data.event} em ${result.date}: ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s).`,
-            },
-            docItem.collectionName
-          );
-        }
-      }
-    } catch (err) {
-      console.warn('[GestorDataR] Erro ao processar eventos do Firestore:', err);
-    } finally {
-      this.isSyncingGestorDataR = false;
-    }
-
-    return totalTasksUpdated;
+    return this.gestorDataRSyncPromise;
   }
 }
 

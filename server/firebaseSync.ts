@@ -1,6 +1,7 @@
+import 'dotenv/config';
 import fs from 'fs';
 import path from 'path';
-import { initializeApp } from 'firebase/app';
+import { initializeApp, getApps } from 'firebase/app';
 import {
   initializeFirestore,
   getFirestore,
@@ -773,15 +774,96 @@ export async function loadAuditsFromFirestore(): Promise<AuditLog[]> {
   }
 }
 
-export type GestorDataREventCollection = 'statistics' | 'gestor_data_r_events';
+export type GestorDataREventSource = 'primary' | 'external';
 
 export interface FirestoreGestorDataREventDoc {
   id: string;
-  collectionName: GestorDataREventCollection;
+  source: GestorDataREventSource;
+  collectionName: string;
   data: Record<string, unknown>;
 }
 
-let gestorDataRCollectionDeniedUntil = 0;
+let externalGestorDataRDb: Firestore | null = null;
+let externalGestorDataRInitialized = false;
+const deniedCollectionsUntil = new Map<string, number>();
+
+function resolveExternalGestorDataRFirebaseConfig(): ResolvedFirebaseConfig | null {
+  const apiKey = cleanEnvValue(process.env.GESTOR_DATA_R_FIREBASE_API_KEY);
+  const projectId = cleanEnvValue(process.env.GESTOR_DATA_R_FIREBASE_PROJECT_ID);
+  const appId = cleanEnvValue(process.env.GESTOR_DATA_R_FIREBASE_APP_ID);
+  if (!apiKey || !projectId || !appId) {
+    return null;
+  }
+
+  const authDomain =
+    cleanEnvValue(process.env.GESTOR_DATA_R_FIREBASE_AUTH_DOMAIN) || `${projectId}.firebaseapp.com`;
+  const storageBucket =
+    cleanEnvValue(process.env.GESTOR_DATA_R_FIREBASE_STORAGE_BUCKET) || `${projectId}.firebasestorage.app`;
+  const messagingSenderId = cleanEnvValue(process.env.GESTOR_DATA_R_FIREBASE_MESSAGING_SENDER_ID);
+  const firestoreDatabaseId =
+    cleanEnvValue(process.env.GESTOR_DATA_R_FIREBASE_DATABASE_ID) || '(default)';
+
+  return {
+    apiKey,
+    authDomain,
+    projectId,
+    storageBucket,
+    messagingSenderId,
+    appId,
+    firestoreDatabaseId,
+  };
+}
+
+export function hasExternalGestorDataRFirebaseConfig(): boolean {
+  return resolveExternalGestorDataRFirebaseConfig() !== null;
+}
+
+function initExternalGestorDataRFirebase(): Firestore | null {
+  if (externalGestorDataRInitialized && externalGestorDataRDb) {
+    return externalGestorDataRDb;
+  }
+
+  const config = resolveExternalGestorDataRFirebaseConfig();
+  if (!config) return null;
+
+  try {
+    const appName = 'gestor-data-r-external';
+    const existing = getApps().find(a => a.name === appName);
+    const app =
+      existing ||
+      initializeApp(
+        {
+          apiKey: config.apiKey,
+          authDomain: config.authDomain,
+          projectId: config.projectId,
+          storageBucket: config.storageBucket,
+          messagingSenderId: config.messagingSenderId,
+          appId: config.appId,
+        },
+        appName
+      );
+
+    const databaseId = config.firestoreDatabaseId || '(default)';
+    try {
+      externalGestorDataRDb = initializeFirestore(
+        app,
+        { experimentalForceLongPolling: true },
+        databaseId
+      );
+    } catch {
+      externalGestorDataRDb = getFirestore(app, databaseId);
+    }
+
+    externalGestorDataRInitialized = true;
+    console.log(
+      `[Firebase] Ligação externa ao Gestor de Data R ativa (${config.projectId} / ${databaseId})`
+    );
+    return externalGestorDataRDb;
+  } catch (err) {
+    console.error('[Firebase] Erro ao inicializar ligação externa ao Gestor de Data R:', err);
+    return null;
+  }
+}
 
 function isPermissionDeniedError(err: unknown): boolean {
   const code = String((err as any)?.code || '').toLowerCase();
@@ -793,73 +875,95 @@ function isPermissionDeniedError(err: unknown): boolean {
   );
 }
 
-/**
- * Lê eventos pendentes da integração Gestor de Data R no Firestore:
- * 1) Coleção 'statistics' com docType == 'GESTOR_DATA_R_EVENT' (funciona de imediato nas regras existentes)
- * 2) Coleção 'gestor_data_r_events' com processed == false (compatibilidade direta se regras atualizadas)
- */
-export async function loadPendingGestorDataREventsFromFirestore(): Promise<FirestoreGestorDataREventDoc[]> {
-  if (isFirestoreInQuotaBackoff()) return [];
-  const firestore = initFirebase();
-  if (!firestore) return [];
+async function queryPendingEventsFromFirestoreInstance(
+  firestore: Firestore,
+  source: GestorDataREventSource
+): Promise<FirestoreGestorDataREventDoc[]> {
+  const found: FirestoreGestorDataREventDoc[] = [];
+  const customCollection =
+    source === 'external'
+      ? cleanEnvValue(process.env.GESTOR_DATA_R_FIREBASE_COLLECTION)
+      : '';
 
-  const results: FirestoreGestorDataREventDoc[] = [];
+  const runCollectionQuery = async (
+    collectionName: string,
+    queryMode: 'statistics_doctype' | 'processed_false'
+  ) => {
+    const denyKey = `${source}:${collectionName}`;
+    const deniedUntil = deniedCollectionsUntil.get(denyKey) || 0;
+    if (Date.now() < deniedUntil) return;
 
-  // 1) Fonte primária: coleção 'statistics' (sempre permitida nas regras do Firestore já publicadas)
-  try {
-    const statsQuery = query(
-      collection(firestore, 'statistics'),
-      where('docType', '==', 'GESTOR_DATA_R_EVENT')
-    );
-    const statsSnap = await withTimeout(
-      getDocs(statsQuery),
-      FIRESTORE_OP_TIMEOUT_MS,
-      'loadPendingGestorDataREvents(statistics)',
-      null
-    );
-    if (statsSnap) {
-      statsSnap.forEach(d => {
-        const data = (d.data() || {}) as Record<string, unknown>;
-        if (data.processed !== true) {
-          results.push({ id: d.id, collectionName: 'statistics', data });
-        }
-      });
-    }
-  } catch (err) {
-    noteFirestoreError('loadPendingGestorDataREvents(statistics)', err);
-  }
-
-  // 2) Fonte secundária: coleção dedicada 'gestor_data_r_events' (isolada para não bloquear 'statistics' se as regras ainda não tiverem sido publicadas)
-  if (Date.now() >= gestorDataRCollectionDeniedUntil) {
     try {
-      const legacyQuery = query(
-        collection(firestore, 'gestor_data_r_events'),
-        where('processed', '==', false)
-      );
-      const legacySnap = await withTimeout(
-        getDocs(legacyQuery),
+      const q =
+        queryMode === 'statistics_doctype'
+          ? query(collection(firestore, collectionName), where('docType', '==', 'GESTOR_DATA_R_EVENT'))
+          : query(collection(firestore, collectionName), where('processed', '==', false));
+
+      const snap = await withTimeout(
+        getDocs(q),
         FIRESTORE_OP_TIMEOUT_MS,
-        'loadPendingGestorDataREvents(gestor_data_r_events)',
+        `loadPendingGestorDataREvents(${source}:${collectionName})`,
         null
       );
-      if (legacySnap) {
-        legacySnap.forEach(d => {
+      if (snap) {
+        snap.forEach(d => {
           const data = (d.data() || {}) as Record<string, unknown>;
           if (data.processed !== true) {
-            results.push({ id: d.id, collectionName: 'gestor_data_r_events', data });
+            found.push({ id: d.id, source, collectionName, data });
           }
         });
       }
     } catch (err) {
       if (isPermissionDeniedError(err)) {
-        gestorDataRCollectionDeniedUntil = Date.now() + 10 * 60 * 1000;
+        deniedCollectionsUntil.set(denyKey, Date.now() + 10 * 60 * 1000);
         console.warn(
-          '[Firebase] Coleção "gestor_data_r_events" bloqueada pelas regras do Firestore; a usar "statistics" (docType="GESTOR_DATA_R_EVENT").'
+          `[Firebase] Coleção "${collectionName}" (${source}) sem permissão de leitura; a ignorar temporariamente.`
         );
       } else {
-        noteFirestoreError('loadPendingGestorDataREvents(gestor_data_r_events)', err);
+        noteFirestoreError(`loadPendingGestorDataREvents(${source}:${collectionName})`, err);
       }
     }
+  };
+
+  // 1) Coleção 'statistics' com docType == 'GESTOR_DATA_R_EVENT'
+  await runCollectionQuery('statistics', 'statistics_doctype');
+
+  // 2) Coleção dedicada 'gestor_data_r_events' com processed == false
+  await runCollectionQuery('gestor_data_r_events', 'processed_false');
+
+  // 3) Coleção personalizada opcional (se definida em GESTOR_DATA_R_FIREBASE_COLLECTION)
+  if (
+    customCollection &&
+    customCollection !== 'statistics' &&
+    customCollection !== 'gestor_data_r_events' &&
+    /^[A-Za-z0-9_-]{1,80}$/.test(customCollection)
+  ) {
+    await runCollectionQuery(customCollection, 'processed_false');
+  }
+
+  return found;
+}
+
+/**
+ * Lê eventos pendentes da integração Gestor de Data R no Firestore:
+ * - No projeto Firebase principal desta aplicação
+ * - E, se configurado (GESTOR_DATA_R_FIREBASE_*), também no projeto Firebase da app Gestor de Data R
+ */
+export async function loadPendingGestorDataREventsFromFirestore(): Promise<FirestoreGestorDataREventDoc[]> {
+  if (isFirestoreInQuotaBackoff()) return [];
+
+  const results: FirestoreGestorDataREventDoc[] = [];
+
+  const primaryFirestore = initFirebase();
+  if (primaryFirestore) {
+    const primaryEvents = await queryPendingEventsFromFirestoreInstance(primaryFirestore, 'primary');
+    results.push(...primaryEvents);
+  }
+
+  const externalFirestore = initExternalGestorDataRFirebase();
+  if (externalFirestore) {
+    const externalEvents = await queryPendingEventsFromFirestoreInstance(externalFirestore, 'external');
+    results.push(...externalEvents);
   }
 
   return results;
@@ -875,10 +979,12 @@ export async function markGestorDataREventProcessedInFirestore(
     updatedCount?: number;
     note?: string;
   },
-  collectionName: GestorDataREventCollection = 'statistics'
+  collectionName = 'statistics',
+  source: GestorDataREventSource = 'primary'
 ): Promise<boolean> {
   if (isFirestoreInQuotaBackoff()) return false;
-  const firestore = initFirebase();
+  const firestore =
+    source === 'external' ? initExternalGestorDataRFirebase() : initFirebase();
   if (!firestore) return false;
 
   try {
@@ -900,11 +1006,11 @@ export async function markGestorDataREventProcessedInFirestore(
         { merge: true }
       ).then(() => true),
       FIRESTORE_OP_TIMEOUT_MS,
-      `markGestorDataREventProcessed(${collectionName}/${docId})`,
+      `markGestorDataREventProcessed(${source}:${collectionName}/${docId})`,
       false
     );
   } catch (err) {
-    noteFirestoreError(`markGestorDataREventProcessed(${collectionName}/${docId})`, err);
+    noteFirestoreError(`markGestorDataREventProcessed(${source}:${collectionName}/${docId})`, err);
     return false;
   }
 }
