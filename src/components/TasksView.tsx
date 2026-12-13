@@ -58,6 +58,22 @@ function formatIpaLevelLabel(level?: number): string {
   return val.toFixed(2).replace('.', ',');
 }
 
+function isAutoManagedGestorDataRTask(description: string): boolean {
+  const norm = description
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[’`]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (
+    norm.includes("VERIFICAR R'S") ||
+    norm.includes('VERIFICAR RS') ||
+    (norm.includes('VERIFICAR') && norm.includes('VALIDAD')) ||
+    norm.includes('DEPRECIAD')
+  );
+}
+
 export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate }) => {
   const isAdmin = currentUser.role === 'ADMIN';
   const canViewAll = isAdmin || currentUser.role === 'ADMIN_2';
@@ -206,6 +222,15 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
   }, [isAdmin, selectedDate]);
 
   const handleStatusClick = async (task: DailyTask, newStatus: TaskStatus) => {
+    if (!canViewAll && isAutoManagedGestorDataRTask(task.description)) {
+      setSaveFeedback({
+        id: task.id,
+        success: false,
+        msg: 'Esta tarefa é preenchida automaticamente pela app Gestor de Data R e não pode ser marcada por colaboradores.',
+      });
+      return;
+    }
+
     if (!isAdmin && isTaskStatusLockedForCollaborator(task.date, new Date())) {
       setClockNow(new Date());
       setSaveFeedback({
@@ -360,8 +385,12 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
     const isSaving = savingTaskId === task.id;
     const feedback = saveFeedback?.id === task.id ? saveFeedback : null;
     const isTaskLocked = !isAdmin && isTaskStatusLockedForCollaborator(task.date, clockNow);
+    const isAutoGestorDataR = isAutoManagedGestorDataRTask(task.description);
+    const isLockedForCollabAuto = !canViewAll && isAutoGestorDataR;
     const canAnswer =
-      (canViewAll || task.mecanographicNumber === currentUser.mecanographicNumber) && !isTaskLocked;
+      (canViewAll || task.mecanographicNumber === currentUser.mecanographicNumber) &&
+      !isTaskLocked &&
+      !isLockedForCollabAuto;
     const canEdit = canEditTasks && !isTaskLocked; // Apenas Administrador pode corrigir/editar tarefas após o bloqueio das 02:00
 
     return (
@@ -402,6 +431,12 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                   {task.time}
                 </span>
               )}
+
+              {isAutoGestorDataR && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md border bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/70">
+                  Automático · Gestor de Data R
+                </span>
+              )}
             </div>
 
             <p className="text-sm font-semibold text-on-surface">{task.description}</p>
@@ -418,10 +453,17 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
             )}
 
             {task.observation && (
-              <div className="flex items-start gap-1.5 text-xs text-danger-ink bg-danger-tint p-2 rounded-xl border border-danger-border mt-1">
+              <div
+                className={`flex items-start gap-1.5 text-xs p-2 rounded-xl border mt-1 ${
+                  task.status === 'FEITA'
+                    ? 'text-success-ink bg-success-tint border-success-border'
+                    : 'text-danger-ink bg-danger-tint border-danger-border'
+                }`}
+              >
                 <MessageSquare className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <span>
-                  <strong>Motivo:</strong> {task.observation}
+                  <strong>{task.status === 'FEITA' ? 'Registo:' : 'Motivo:'}</strong>{' '}
+                  {task.observation}
                 </span>
               </div>
             )}
@@ -475,7 +517,9 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
             ) : (
               <span
                 title={
-                  isTaskLocked
+                  isLockedForCollabAuto
+                    ? 'Preenchimento automático via app Gestor de Data R (não editável por colaboradores).'
+                    : isTaskLocked
                     ? 'Estado bloqueado: o prazo terminou às 02:00 do dia seguinte.'
                     : undefined
                 }
@@ -487,7 +531,9 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                     : 'bg-amber-tint text-amber-ink border-amber-border'
                 }`}
               >
-                {isTaskLocked && <Lock className="w-3 h-3 shrink-0 opacity-80" />}
+                {(isTaskLocked || isLockedForCollabAuto) && (
+                  <Lock className="w-3 h-3 shrink-0 opacity-80" />
+                )}
                 {task.status === 'FEITA'
                   ? 'Feita'
                   : task.status === 'NAO_FEITA'

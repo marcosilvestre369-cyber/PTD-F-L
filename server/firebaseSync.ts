@@ -773,4 +773,80 @@ export async function loadAuditsFromFirestore(): Promise<AuditLog[]> {
   }
 }
 
+export interface FirestoreGestorDataREventDoc {
+  id: string;
+  data: Record<string, unknown>;
+}
+
+/**
+ * Lê eventos pendentes (processed == false) da coleção partilhada 'gestor_data_r_events' no Firestore.
+ */
+export async function loadPendingGestorDataREventsFromFirestore(): Promise<FirestoreGestorDataREventDoc[]> {
+  if (isFirestoreInQuotaBackoff()) return [];
+  const firestore = initFirebase();
+  if (!firestore) return [];
+
+  try {
+    const q = query(
+      collection(firestore, 'gestor_data_r_events'),
+      where('processed', '==', false)
+    );
+    const snap = await withTimeout(
+      getDocs(q),
+      FIRESTORE_OP_TIMEOUT_MS,
+      'loadPendingGestorDataREventsFromFirestore',
+      null
+    );
+    if (!snap) return [];
+
+    const results: FirestoreGestorDataREventDoc[] = [];
+    snap.forEach(d => {
+      results.push({ id: d.id, data: (d.data() || {}) as Record<string, unknown> });
+    });
+    return results;
+  } catch (err) {
+    noteFirestoreError('loadPendingGestorDataREventsFromFirestore', err);
+    return [];
+  }
+}
+
+/**
+ * Marca um documento de evento em 'gestor_data_r_events' como processado para evitar duplicação.
+ */
+export async function markGestorDataREventProcessedInFirestore(
+  docId: string,
+  summary: {
+    status: 'PROCESSED' | 'IGNORED' | 'LOCKED' | 'INVALID';
+    updatedCount?: number;
+    note?: string;
+  }
+): Promise<boolean> {
+  if (isFirestoreInQuotaBackoff()) return false;
+  const firestore = initFirebase();
+  if (!firestore) return false;
+
+  try {
+    return await withTimeout(
+      setDoc(
+        doc(firestore, 'gestor_data_r_events', docId),
+        {
+          processed: true,
+          processedAt: new Date().toISOString(),
+          processedStatus: summary.status,
+          processedUpdatedCount: summary.updatedCount ?? 0,
+          processedNote: summary.note || '',
+        },
+        { merge: true }
+      ).then(() => true),
+      FIRESTORE_OP_TIMEOUT_MS,
+      `markGestorDataREventProcessed(${docId})`,
+      false
+    );
+  } catch (err) {
+    noteFirestoreError(`markGestorDataREventProcessed(${docId})`, err);
+    return false;
+  }
+}
+
+
 

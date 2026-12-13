@@ -427,7 +427,8 @@ app.post('/api/weeks/add-next', authenticateToken, requireRole(['ADMIN']), limit
 }, { timeoutMs: HEAVY_TASK_TIMEOUT_MS, label: 'weeks:add-next' }));
 
 // 3. Tarefas do dia e Desempenho/Pontuação Anual
-app.get('/api/tasks', authenticateToken, limited((req, res) => {
+app.get('/api/tasks', authenticateToken, limited(async (req, res) => {
+  await storage.syncPendingGestorDataREventsFromFirestore(false);
   const { date, collaboratorNumber } = req.query as { date?: string; collaboratorNumber?: string };
   const user = req.user!;
   const canViewAll = user.role === 'ADMIN' || user.role === 'ADMIN_2';

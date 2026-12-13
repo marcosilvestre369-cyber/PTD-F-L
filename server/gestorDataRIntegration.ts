@@ -194,6 +194,17 @@ export function matchesGestorDataRTargetTask(description: string, event: GestorD
 }
 
 /**
+ * Indica se a tarefa é gerida automaticamente pela app Gestor de Data R
+ * (não pode ser marcada manualmente por colaboradores).
+ */
+export function isAutoManagedGestorDataRTask(description: string): boolean {
+  return (
+    matchesGestorDataRTargetTask(description, 'ADD_DATE') ||
+    matchesGestorDataRTargetTask(description, 'TREAT_R')
+  );
+}
+
+/**
  * Comparação em tempo constante do segredo partilhado do webhook.
  */
 export function verifyTimingSafeSecret(expectedSecret: string, providedSecret: string): boolean {

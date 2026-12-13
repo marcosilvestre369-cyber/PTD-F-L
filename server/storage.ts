@@ -47,8 +47,10 @@ import {
   buildCollaboratorSalesPopupData,
 } from './salesData.ts';
 import {
+  isAutoManagedGestorDataRTask,
   matchesGestorDataRTargetTask,
   normalizeIntegrationText,
+  parseGestorDataREventPayload,
   type ParsedGestorDataREvent,
 } from './gestorDataRIntegration.ts';
 import {
@@ -104,6 +106,8 @@ import {
   deleteDocumentsByField,
   loadAllFromFirestore,
   loadAuditsFromFirestore,
+  loadPendingGestorDataREventsFromFirestore,
+  markGestorDataREventProcessedInFirestore,
   getFirebaseConfigInfo,
   isFirestoreInQuotaBackoff,
 } from './firebaseSync.ts';
@@ -2384,6 +2388,21 @@ class StorageManager {
     syncDeltaToFirestore().catch(err => {
       console.warn('[Firebase] Erro ao sincronizar diferenças com Firestore:', err);
     });
+
+    // Processar eventos pendentes do Gestor de Data R no Firestore após hidratação
+    this.syncPendingGestorDataREventsFromFirestore(true).catch(err => {
+      console.warn('[GestorDataR] Erro ao sincronizar eventos iniciais do Firestore:', err);
+    });
+
+    // Polling ligeiro em segundo plano para apanhar eventos do Gestor de Data R via Firestore
+    if (!this.gestorDataRPollTimer) {
+      this.gestorDataRPollTimer = setInterval(() => {
+        this.syncPendingGestorDataREventsFromFirestore(false).catch(() => {});
+      }, 30000);
+      if (typeof this.gestorDataRPollTimer.unref === 'function') {
+        this.gestorDataRPollTimer.unref();
+      }
+    }
   }
 
   private save() {
@@ -3337,6 +3356,14 @@ class StorageManager {
     const canManageTasks = isAdmin || user.role === 'ADMIN_2';
     if (!canManageTasks && task.mecanographicNumber !== user.mecanographicNumber) {
       return { success: false, error: 'Sem permissão para alterar tarefas de outro colaborador.' };
+    }
+
+    if (!canManageTasks && isAutoManagedGestorDataRTask(task.description)) {
+      return {
+        success: false,
+        error:
+          'Esta tarefa é preenchida automaticamente através da app Gestor de Data R e não pode ser marcada por colaboradores.',
+      };
     }
 
     if (!isAdmin && isTaskStatusLockedForCollaborator(task.date)) {
@@ -6836,10 +6863,7 @@ class StorageManager {
     let selectedTasks: DailyTask[] = [];
     let matchMode: 'COLLABORATOR' | 'DAY_FALLBACK' | 'ALL' = 'ALL';
 
-    if (payload.scope === 'ALL' || !hasCollaboratorHint) {
-      selectedTasks = matchingDayTasks;
-      matchMode = 'ALL';
-    } else {
+    if (payload.scope === 'COLLABORATOR' && hasCollaboratorHint) {
       const actorMec = resolvedActor?.mecanographicNumber?.trim();
       const actorNormName = resolvedActor?.name
         ? normalizeIntegrationText(resolvedActor.name)
@@ -6853,24 +6877,14 @@ class StorageManager {
         return false;
       };
 
-      const actorTargetTasks = matchingDayTasks.filter(belongsToActor);
-      if (actorTargetTasks.length > 0) {
-        selectedTasks = actorTargetTasks;
-        matchMode = 'COLLABORATOR';
-      } else if (payload.scope === 'COLLABORATOR') {
-        selectedTasks = [];
-        matchMode = 'COLLABORATOR';
-      } else {
-        // scope === 'AUTO'
-        const actorHasAnyTaskToday = dayTasks.some(belongsToActor);
-        if (payload.event === 'TREAT_R' || !actorHasAnyTaskToday) {
-          selectedTasks = matchingDayTasks;
-          matchMode = 'DAY_FALLBACK';
-        } else {
-          selectedTasks = [];
-          matchMode = 'COLLABORATOR';
-        }
-      }
+      selectedTasks = matchingDayTasks.filter(belongsToActor);
+      matchMode = 'COLLABORATOR';
+    } else {
+      // Comportamento padrão (AUTO / ALL): sempre que alguém adiciona uma data no dia
+      // marca todas as tarefas VERIFICAR R's e VALIDADES do dia; sempre que alguém trata um R's
+      // marca todas as tarefas DEPRECIADOS (APP R's) e DEPRECIADOS (PML) do dia.
+      selectedTasks = matchingDayTasks;
+      matchMode = 'ALL';
     }
 
     const nowIso = new Date().toISOString();
@@ -6975,6 +6989,63 @@ class StorageManager {
         status: t.status,
       })),
     };
+  }
+
+  private lastGestorDataRSyncAt = 0;
+  private isSyncingGestorDataR = false;
+  private gestorDataRPollTimer: ReturnType<typeof setInterval> | null = null;
+
+  public async syncPendingGestorDataREventsFromFirestore(force = false): Promise<number> {
+    if (!getFirebaseConfigInfo().projectId) return 0;
+    const now = Date.now();
+    if (this.isSyncingGestorDataR) return 0;
+    if (!force && now - this.lastGestorDataRSyncAt < 10000) return 0;
+
+    this.isSyncingGestorDataR = true;
+    this.lastGestorDataRSyncAt = now;
+    let totalTasksUpdated = 0;
+
+    try {
+      const pendingDocs = await loadPendingGestorDataREventsFromFirestore();
+      for (const docItem of pendingDocs) {
+        const parsed = parseGestorDataREventPayload(docItem.data);
+        if (!parsed.ok) {
+          await markGestorDataREventProcessedInFirestore(docItem.id, {
+            status: 'INVALID',
+            note: parsed.error,
+          });
+          continue;
+        }
+
+        const result = await this.applyGestorDataREvent(parsed.data);
+        if (!result.success) {
+          await markGestorDataREventProcessedInFirestore(docItem.id, {
+            status: result.statusCode === 409 ? 'LOCKED' : 'IGNORED',
+            note: result.error,
+          });
+          continue;
+        }
+
+        const updatedCount = result.updatedCount || 0;
+        const alreadyCompleted = result.alreadyCompletedCount || 0;
+        totalTasksUpdated += updatedCount;
+
+        // Só marcar como processado se já existiam tarefas para o dia (ou se não era dia futuro/sem escala carregada)
+        if (updatedCount > 0 || alreadyCompleted > 0 || (result.skippedNonPendingCount || 0) > 0) {
+          await markGestorDataREventProcessedInFirestore(docItem.id, {
+            status: 'PROCESSED',
+            updatedCount,
+            note: `${parsed.data.event} em ${result.date}: ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s).`,
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('[GestorDataR] Erro ao processar eventos do Firestore:', err);
+    } finally {
+      this.isSyncingGestorDataR = false;
+    }
+
+    return totalTasksUpdated;
   }
 }
 
