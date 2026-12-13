@@ -1015,6 +1015,93 @@ export async function markGestorDataREventProcessedInFirestore(
   }
 }
 
+async function queryProcessedEventsFromFirestoreInstance(
+  firestore: Firestore,
+  source: GestorDataREventSource
+): Promise<FirestoreGestorDataREventDoc[]> {
+  const found: FirestoreGestorDataREventDoc[] = [];
+  const customCollection =
+    source === 'external'
+      ? cleanEnvValue(process.env.GESTOR_DATA_R_FIREBASE_COLLECTION)
+      : '';
+
+  const runProcessedQuery = async (
+    collectionName: string,
+    queryMode: 'statistics_processed' | 'processed_true'
+  ) => {
+    const denyKey = `${source}:${collectionName}`;
+    const deniedUntil = deniedCollectionsUntil.get(denyKey) || 0;
+    if (Date.now() < deniedUntil) return;
+
+    try {
+      const q =
+        queryMode === 'statistics_processed'
+          ? query(
+              collection(firestore, collectionName),
+              where('docType', '==', 'GESTOR_DATA_R_EVENT_PROCESSED')
+            )
+          : query(collection(firestore, collectionName), where('processed', '==', true));
+
+      const snap = await withTimeout(
+        getDocs(q),
+        FIRESTORE_OP_TIMEOUT_MS,
+        `loadProcessedGestorDataREvents(${source}:${collectionName})`,
+        null
+      );
+      if (snap) {
+        snap.forEach(d => {
+          const data = (d.data() || {}) as Record<string, unknown>;
+          found.push({ id: d.id, source, collectionName, data });
+        });
+      }
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        deniedCollectionsUntil.set(denyKey, Date.now() + 10 * 60 * 1000);
+      } else {
+        noteFirestoreError(`loadProcessedGestorDataREvents(${source}:${collectionName})`, err);
+      }
+    }
+  };
+
+  await runProcessedQuery('statistics', 'statistics_processed');
+  await runProcessedQuery('gestor_data_r_events', 'processed_true');
+
+  if (
+    customCollection &&
+    customCollection !== 'statistics' &&
+    customCollection !== 'gestor_data_r_events' &&
+    /^[A-Za-z0-9_-]{1,80}$/.test(customCollection)
+  ) {
+    await runProcessedQuery(customCollection, 'processed_true');
+  }
+
+  return found;
+}
+
+/**
+ * Lê eventos já processados do Gestor de Data R (usado apenas durante reconciliação de tarefas mal atribuídas).
+ */
+export async function loadProcessedGestorDataREventsFromFirestore(): Promise<FirestoreGestorDataREventDoc[]> {
+  if (isFirestoreInQuotaBackoff()) return [];
+
+  const results: FirestoreGestorDataREventDoc[] = [];
+
+  const primaryFirestore = initFirebase();
+  if (primaryFirestore) {
+    const primaryEvents = await queryProcessedEventsFromFirestoreInstance(primaryFirestore, 'primary');
+    results.push(...primaryEvents);
+  }
+
+  const externalFirestore = initExternalGestorDataRFirebase();
+  if (externalFirestore) {
+    const externalEvents = await queryProcessedEventsFromFirestoreInstance(externalFirestore, 'external');
+    results.push(...externalEvents);
+  }
+
+  return results;
+}
+
+
 
 
 

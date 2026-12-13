@@ -107,6 +107,7 @@ import {
   loadAllFromFirestore,
   loadAuditsFromFirestore,
   loadPendingGestorDataREventsFromFirestore,
+  loadProcessedGestorDataREventsFromFirestore,
   markGestorDataREventProcessedInFirestore,
   hasExternalGestorDataRFirebaseConfig,
   getFirebaseConfigInfo,
@@ -2390,10 +2391,17 @@ class StorageManager {
       console.warn('[Firebase] Erro ao sincronizar diferenças com Firestore:', err);
     });
 
-    // Processar eventos pendentes do Gestor de Data R no Firestore após hidratação
-    this.syncPendingGestorDataREventsFromFirestore(true).catch(err => {
-      console.warn('[GestorDataR] Erro ao sincronizar eventos iniciais do Firestore:', err);
-    });
+    // Reajustar tarefas de hoje que tenham sido marcadas para outros colaboradores antes da restrição por colaborador
+    // e, em seguida, processar eventos pendentes do Gestor de Data R no Firestore
+    this.reconcileMisattributedGestorDataRTasksForDate()
+      .catch(err => {
+        console.warn('[GestorDataR] Erro ao reconciliar tarefas automáticas de hoje:', err);
+      })
+      .finally(() => {
+        this.syncPendingGestorDataREventsFromFirestore(true).catch(err => {
+          console.warn('[GestorDataR] Erro ao sincronizar eventos iniciais do Firestore:', err);
+        });
+      });
 
     // Polling ligeiro em segundo plano para apanhar eventos do Gestor de Data R via Firestore
     if (!this.gestorDataRPollTimer) {
@@ -6942,37 +6950,9 @@ class StorageManager {
         };
       }
 
-      const actorMec = resolvedActor?.mecanographicNumber?.trim();
-      const actorMecNorm = this.normalizeMecanographicForMatch(actorMec);
-      const actorNormName = resolvedActor?.name
-        ? normalizeIntegrationText(resolvedActor.name)
-        : payload.collaboratorName
-        ? normalizeIntegrationText(payload.collaboratorName)
-        : '';
-      const actorTokens = actorNormName ? actorNormName.split(' ').filter(Boolean) : [];
-
-      const belongsToActor = (task: DailyTask) => {
-        if (actorMec && task.mecanographicNumber.trim() === actorMec) return true;
-        if (
-          actorMecNorm &&
-          this.normalizeMecanographicForMatch(task.mecanographicNumber) === actorMecNorm
-        ) {
-          return true;
-        }
-        const taskNormName = normalizeIntegrationText(task.collaboratorName);
-        if (actorNormName && taskNormName === actorNormName) {
-          return true;
-        }
-        if (actorTokens.length >= 2) {
-          const taskTokens = taskNormName.split(' ').filter(Boolean);
-          if (actorTokens.every(tok => taskTokens.includes(tok))) {
-            return true;
-          }
-        }
-        return false;
-      };
-
-      selectedTasks = matchingDayTasks.filter(belongsToActor);
+      selectedTasks = matchingDayTasks.filter(task =>
+        this.doesTaskBelongToActor(task, resolvedActor, payload.collaboratorName)
+      );
       matchMode = 'COLLABORATOR';
     }
 
@@ -7180,6 +7160,227 @@ class StorageManager {
     })();
 
     return this.gestorDataRSyncPromise;
+  }
+
+  private doesTaskBelongToActor(
+    task: DailyTask,
+    resolvedActor: { mecanographicNumber?: string; name?: string } | null,
+    fallbackName?: string
+  ): boolean {
+    const actorMec = resolvedActor?.mecanographicNumber?.trim();
+    const actorMecNorm = this.normalizeMecanographicForMatch(actorMec);
+    const actorNormName = resolvedActor?.name
+      ? normalizeIntegrationText(resolvedActor.name)
+      : fallbackName
+      ? normalizeIntegrationText(fallbackName)
+      : '';
+    const actorTokens = actorNormName ? actorNormName.split(' ').filter(Boolean) : [];
+
+    if (actorMec && task.mecanographicNumber.trim() === actorMec) return true;
+    if (
+      actorMecNorm &&
+      this.normalizeMecanographicForMatch(task.mecanographicNumber) === actorMecNorm
+    ) {
+      return true;
+    }
+    const taskNormName = normalizeIntegrationText(task.collaboratorName);
+    if (actorNormName && taskNormName === actorNormName) {
+      return true;
+    }
+    if (actorTokens.length >= 2) {
+      const taskTokens = taskNormName.split(' ').filter(Boolean);
+      if (actorTokens.every(tok => taskTokens.includes(tok))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private stripAutoGestorDataRObservation(observation?: string): string | undefined {
+    if (!observation) return undefined;
+    const parts = observation
+      .split('|')
+      .map(p => p.trim())
+      .filter(p => p.length > 0 && !p.includes('Automático via Gestor de Data R'));
+    return parts.length > 0 ? parts.join(' | ') : undefined;
+  }
+
+  private extractActorFromAutoTask(task: DailyTask): string {
+    const answeredBy = (task.answeredBy || '').trim();
+    const byMatch = answeredBy.match(/^Gestor de Data R\s*\(([^)]{1,120})\)\s*$/i);
+    if (byMatch?.[1]?.trim()) return byMatch[1].trim();
+
+    const obs = (task.observation || '').trim();
+    const obsMatch = obs.match(/Automático via Gestor de Data R[^(]*\([^)]*\bpor\s+([^·)]{1,120})/i);
+    if (obsMatch?.[1]?.trim()) return obsMatch[1].trim();
+
+    return '';
+  }
+
+  private isTaskAutoMarkedByGestorDataR(task: DailyTask): boolean {
+    const answeredBy = (task.answeredBy || '').trim();
+    const obs = (task.observation || '').trim();
+    return /^Gestor de Data R\b/i.test(answeredBy) || obs.includes('Automático via Gestor de Data R');
+  }
+
+  /**
+   * Analisa as tarefas automáticas do Gestor de Data R de hoje (VERIFICAR R's e VALIDADES,
+   * DEPRECIADOS (APP R's) e DEPRECIADOS (PML)) e reverte para POR_ASSINALAR as que foram
+   * indevidamente assinaladas para outros colaboradores, repondo depois apenas os colaboradores
+   * que efetivamente registaram ou trataram uma data R nesse dia.
+   */
+  public async reconcileMisattributedGestorDataRTasksForDate(dateStr?: string): Promise<{
+    date: string;
+    revertedCount: number;
+    replayedEventsUpdatedCount: number;
+  }> {
+    const targetDate = dateStr || getLisbonDateTimeParts().dateStr;
+    const dayTasks = this.store.tasks.filter(t => t.date === targetDate);
+    const autoDoneTasks = dayTasks.filter(
+      t =>
+        isAutoManagedGestorDataRTask(t.description) &&
+        t.status === 'FEITA' &&
+        this.isTaskAutoMarkedByGestorDataR(t)
+    );
+
+    if (autoDoneTasks.length === 0) {
+      return { date: targetDate, revertedCount: 0, replayedEventsUpdatedCount: 0 };
+    }
+
+    // Detetar marcações em massa sem nome de colaborador (vários colaboradores com o mesmo answeredAt)
+    const unnamedTimestampCounts = new Map<string, Set<string>>();
+    for (const t of autoDoneTasks) {
+      const actorHint = this.extractActorFromAutoTask(t);
+      if (!actorHint && t.answeredAt) {
+        const bucketKey = `${matchesGestorDataRTargetTask(t.description, 'ADD_DATE') ? 'ADD' : 'TREAT'}:${t.answeredAt}`;
+        if (!unnamedTimestampCounts.has(bucketKey)) {
+          unnamedTimestampCounts.set(bucketKey, new Set());
+        }
+        unnamedTimestampCounts.get(bucketKey)!.add(t.mecanographicNumber);
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const revertedTasks: DailyTask[] = [];
+
+    for (const task of autoDoneTasks) {
+      const actorHint = this.extractActorFromAutoTask(task);
+      let shouldRevert = false;
+
+      if (actorHint) {
+        const isPureDigits = /^\d{3,12}$/.test(actorHint);
+        const resolvedActor = this.resolveCollaboratorForIntegration(
+          isPureDigits ? actorHint : undefined,
+          isPureDigits ? undefined : actorHint,
+          dayTasks
+        );
+        if (!this.doesTaskBelongToActor(task, resolvedActor, actorHint)) {
+          shouldRevert = true;
+        }
+      } else if (task.answeredAt) {
+        const bucketKey = `${matchesGestorDataRTargetTask(task.description, 'ADD_DATE') ? 'ADD' : 'TREAT'}:${task.answeredAt}`;
+        if ((unnamedTimestampCounts.get(bucketKey)?.size || 0) >= 2) {
+          shouldRevert = true;
+        }
+      }
+
+      if (!shouldRevert) continue;
+
+      if (Array.isArray(task.history) && task.history.length > 0) {
+        const lastHist = task.history[task.history.length - 1];
+        if (lastHist.status === 'POR_ASSINALAR') {
+          task.history.pop();
+        }
+      }
+
+      task.status = 'POR_ASSINALAR';
+      task.observation = this.stripAutoGestorDataRObservation(task.observation);
+      task.answeredAt = undefined;
+      task.answeredBy = undefined;
+      task.updatedAt = nowIso;
+      revertedTasks.push(task);
+    }
+
+    if (revertedTasks.length === 0) {
+      return { date: targetDate, revertedCount: 0, replayedEventsUpdatedCount: 0 };
+    }
+
+    const affectedMecs = Array.from(new Set(revertedTasks.map(t => t.mecanographicNumber)));
+    const syncOps: Promise<any>[] = revertedTasks.map(task =>
+      this.persistToFirestore('tasks', task.id, task)
+    );
+
+    for (const mec of affectedMecs) {
+      const updatedIpaSnap = this.snapshotLiveDayForIpa(mec, targetDate, {
+        forceIfSnapshotExists: true,
+      });
+      if (updatedIpaSnap) {
+        syncOps.push(
+          this.persistToFirestore('statistics', updatedIpaSnap.id, {
+            ...updatedIpaSnap,
+            docType: 'IPA_DAY_SNAPSHOT',
+          })
+        );
+      }
+    }
+
+    const summary = revertedTasks
+      .map(t => `"${t.description}" (${t.collaboratorName})`)
+      .join(', ');
+    this.logAudit(
+      'SISTEMA',
+      'Reajuste Automático Gestor de Data R',
+      'REAJUSTE_GESTOR_DATA_R',
+      'Tarefa',
+      `Reajustadas ${revertedTasks.length} tarefa(s) em ${targetDate} para POR_ASSINALAR (atribuição individual por colaborador): ${summary}`
+    );
+
+    this.save();
+    await this.waitBrieflyForFirestore(Promise.all(syncOps));
+
+    // Reaplicar estritamente por colaborador os eventos já processados hoje no Firestore,
+    // garantindo que qualquer colaborador que realmente adicionou/tratou um R hoje fica marcado como FEITA
+    let replayedEventsUpdatedCount = 0;
+    try {
+      const processedEvents = await loadProcessedGestorDataREventsFromFirestore();
+      for (const docItem of processedEvents) {
+        const parsed = parseGestorDataREventPayload(docItem.data);
+        if (!parsed.ok) continue;
+        if (!parsed.data.mecanographicNumber && !parsed.data.collaboratorName) continue;
+
+        const eventDate = parsed.data.date;
+        const processedAtDate =
+          typeof docItem.data.processedAt === 'string'
+            ? docItem.data.processedAt.slice(0, 10)
+            : '';
+        const matchesDay =
+          eventDate === targetDate ||
+          (!eventDate && processedAtDate === targetDate) ||
+          (eventDate && eventDate > targetDate && processedAtDate === targetDate);
+        if (!matchesDay) continue;
+
+        const replayResult = await this.applyGestorDataREvent({
+          ...parsed.data,
+          date: targetDate,
+          scope: 'COLLABORATOR',
+        });
+        if (replayResult.success && replayResult.updatedCount) {
+          replayedEventsUpdatedCount += replayResult.updatedCount;
+        }
+      }
+    } catch (err) {
+      console.warn('[GestorDataR] Aviso ao reaplicar eventos processados de hoje:', err);
+    }
+
+    console.log(
+      `[GestorDataR] Reajuste de ${targetDate}: ${revertedTasks.length} tarefa(s) revertida(s) para POR_ASSINALAR, ${replayedEventsUpdatedCount} tarefa(s) confirmada(s) individualmente.`
+    );
+
+    return {
+      date: targetDate,
+      revertedCount: revertedTasks.length,
+      replayedEventsUpdatedCount,
+    };
   }
 }
 
