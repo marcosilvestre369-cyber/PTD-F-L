@@ -20,6 +20,10 @@ import {
   TaskAbortedError,
 } from './server/taskLimiter.ts';
 import type { Collaborator, CollaboratorAnnualScore, Role } from './src/types/index.ts';
+import {
+  parseGestorDataREventPayload,
+  verifyTimingSafeSecret,
+} from './server/gestorDataRIntegration.ts';
 
 dotenv.config();
 
@@ -1290,6 +1294,92 @@ app.patch('/api/chf-vacations/members/:memberId', authenticateToken, requireRole
   }
   return res.json(result);
 }, { label: 'chf-vacations:update-member' }));
+
+// 16. Integração Automática: Gestor de Data R (Webhook autenticado por segredo partilhado)
+function getGestorDataRAllowedOrigins(): Set<string> {
+  const raw = process.env.GESTOR_DATA_R_ALLOWED_ORIGINS || '';
+  const origins = raw
+    .split(',')
+    .map(origin => origin.trim())
+    .filter(origin => origin.length > 0 && origin !== '*');
+  return new Set(origins);
+}
+
+function gestorDataRCors(req: Request, res: Response, next: NextFunction) {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const allowedOrigins = getGestorDataRAllowedOrigins();
+  if (origin && allowedOrigins.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Integration-Secret');
+  }
+  if (req.method === 'OPTIONS') {
+    return res.status(204).end();
+  }
+  next();
+}
+
+function authenticateGestorDataR(req: Request, res: Response, next: NextFunction) {
+  const configuredSecret = (process.env.GESTOR_DATA_R_WEBHOOK_SECRET || '').trim();
+  if (!configuredSecret) {
+    return res.status(503).json({
+      error:
+        'Integração Gestor de Data R não configurada no servidor (defina GESTOR_DATA_R_WEBHOOK_SECRET nas variáveis de ambiente).',
+    });
+  }
+
+  const headerSecret =
+    typeof req.headers['x-integration-secret'] === 'string'
+      ? req.headers['x-integration-secret'].trim()
+      : '';
+  const authHeader =
+    typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  const bearerSecret = authHeader.startsWith('Bearer ')
+    ? authHeader.slice('Bearer '.length).trim()
+    : '';
+  const providedSecret = headerSecret || bearerSecret;
+
+  if (!verifyTimingSafeSecret(configuredSecret, providedSecret)) {
+    return res.status(401).json({ error: 'Segredo de integração inválido ou em falta.' });
+  }
+
+  next();
+}
+
+app.use('/api/integrations/gestor-data-r', gestorDataRCors);
+
+app.get(
+  '/api/integrations/gestor-data-r/status',
+  authenticateGestorDataR,
+  limited((_req, res) => {
+    const lisbon = getLisbonDateTimeParts();
+    return res.json({
+      ok: true,
+      integration: 'gestor-data-r',
+      lisbonDate: lisbon.dateStr,
+      supportedEvents: ['ADD_DATE', 'TREAT_R'],
+    });
+  }, { label: 'integration:gestor-data-r:status' })
+);
+
+app.post(
+  '/api/integrations/gestor-data-r/events',
+  authenticateGestorDataR,
+  limited(async (req, res) => {
+    const parsed = parseGestorDataREventPayload(req.body);
+    if (!parsed.ok) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    const result = await storage.applyGestorDataREvent(parsed.data);
+    if (!result.success) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+
+    return res.json(result);
+  }, { label: 'integration:gestor-data-r:events' })
+);
 
 // Gestão centralizada de erros da API (timeouts, fila cheia, erros inesperados)
 app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {

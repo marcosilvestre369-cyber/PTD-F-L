@@ -47,6 +47,11 @@ import {
   buildCollaboratorSalesPopupData,
 } from './salesData.ts';
 import {
+  matchesGestorDataRTargetTask,
+  normalizeIntegrationText,
+  type ParsedGestorDataREvent,
+} from './gestorDataRIntegration.ts';
+import {
   VACATION_YEAR,
   DEFAULT_VACATION_ENTITLEMENT,
   MIN_VACATION_ENTITLEMENT,
@@ -6724,6 +6729,251 @@ class StorageManager {
     return {
       success: true,
       overview: this.getChfVacationOverview(actor),
+    };
+  }
+
+  // ---------------- INTEGRAÇÃO AUTOMÁTICA: GESTOR DE DATA R ----------------
+
+  private resolveCollaboratorForIntegration(
+    mecanographicNumber?: string,
+    collaboratorName?: string
+  ): { mecanographicNumber?: string; name?: string } | null {
+    const cleanMec = mecanographicNumber?.trim();
+    if (cleanMec) {
+      const byMec = this.store.collaborators.find(
+        c => c.mecanographicNumber.trim() === cleanMec
+      );
+      if (byMec) {
+        return { mecanographicNumber: byMec.mecanographicNumber, name: byMec.name };
+      }
+      return { mecanographicNumber: cleanMec, name: collaboratorName?.trim() || undefined };
+    }
+
+    const cleanName = collaboratorName?.trim();
+    if (!cleanName) return null;
+
+    const normTarget = normalizeIntegrationText(cleanName);
+    const exactMatch = this.store.collaborators.find(
+      c => normalizeIntegrationText(c.name) === normTarget
+    );
+    if (exactMatch) {
+      return { mecanographicNumber: exactMatch.mecanographicNumber, name: exactMatch.name };
+    }
+
+    const targetTokens = normTarget.split(' ').filter(Boolean);
+    if (targetTokens.length >= 2) {
+      const tokenMatches = this.store.collaborators.filter(c => {
+        const colabTokens = normalizeIntegrationText(c.name).split(' ').filter(Boolean);
+        return targetTokens.every(tok => colabTokens.includes(tok));
+      });
+      if (tokenMatches.length === 1) {
+        return {
+          mecanographicNumber: tokenMatches[0].mecanographicNumber,
+          name: tokenMatches[0].name,
+        };
+      }
+    } else if (targetTokens.length === 1) {
+      const firstTokenMatches = this.store.collaborators.filter(c => {
+        const colabTokens = normalizeIntegrationText(c.name).split(' ').filter(Boolean);
+        return colabTokens[0] === targetTokens[0];
+      });
+      if (firstTokenMatches.length === 1) {
+        return {
+          mecanographicNumber: firstTokenMatches[0].mecanographicNumber,
+          name: firstTokenMatches[0].name,
+        };
+      }
+    }
+
+    return { name: cleanName };
+  }
+
+  public async applyGestorDataREvent(
+    payload: ParsedGestorDataREvent
+  ): Promise<{
+    success: boolean;
+    statusCode?: number;
+    error?: string;
+    event?: ParsedGestorDataREvent['event'];
+    date?: string;
+    matchMode?: 'COLLABORATOR' | 'DAY_FALLBACK' | 'ALL';
+    updatedCount?: number;
+    alreadyCompletedCount?: number;
+    skippedNonPendingCount?: number;
+    updatedTasks?: Array<{
+      id: string;
+      description: string;
+      mecanographicNumber: string;
+      collaboratorName: string;
+      date: string;
+      status: TaskStatus;
+    }>;
+  }> {
+    const targetDate = payload.date || getLisbonDateTimeParts().dateStr;
+
+    if (isTaskStatusLockedForCollaborator(targetDate)) {
+      return {
+        success: false,
+        statusCode: 409,
+        error:
+          'O prazo para atualizar automaticamente tarefas deste dia terminou às 02:00 do dia seguinte.',
+      };
+    }
+
+    const dayTasks = this.store.tasks.filter(t => t.date === targetDate);
+    const matchingDayTasks = dayTasks.filter(t =>
+      matchesGestorDataRTargetTask(t.description, payload.event)
+    );
+
+    const hasCollaboratorHint = Boolean(payload.mecanographicNumber || payload.collaboratorName);
+    const resolvedActor = hasCollaboratorHint
+      ? this.resolveCollaboratorForIntegration(
+          payload.mecanographicNumber,
+          payload.collaboratorName
+        )
+      : null;
+
+    let selectedTasks: DailyTask[] = [];
+    let matchMode: 'COLLABORATOR' | 'DAY_FALLBACK' | 'ALL' = 'ALL';
+
+    if (payload.scope === 'ALL' || !hasCollaboratorHint) {
+      selectedTasks = matchingDayTasks;
+      matchMode = 'ALL';
+    } else {
+      const actorMec = resolvedActor?.mecanographicNumber?.trim();
+      const actorNormName = resolvedActor?.name
+        ? normalizeIntegrationText(resolvedActor.name)
+        : '';
+
+      const belongsToActor = (task: DailyTask) => {
+        if (actorMec && task.mecanographicNumber.trim() === actorMec) return true;
+        if (actorNormName && normalizeIntegrationText(task.collaboratorName) === actorNormName) {
+          return true;
+        }
+        return false;
+      };
+
+      const actorTargetTasks = matchingDayTasks.filter(belongsToActor);
+      if (actorTargetTasks.length > 0) {
+        selectedTasks = actorTargetTasks;
+        matchMode = 'COLLABORATOR';
+      } else if (payload.scope === 'COLLABORATOR') {
+        selectedTasks = [];
+        matchMode = 'COLLABORATOR';
+      } else {
+        // scope === 'AUTO'
+        const actorHasAnyTaskToday = dayTasks.some(belongsToActor);
+        if (payload.event === 'TREAT_R' || !actorHasAnyTaskToday) {
+          selectedTasks = matchingDayTasks;
+          matchMode = 'DAY_FALLBACK';
+        } else {
+          selectedTasks = [];
+          matchMode = 'COLLABORATOR';
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorDisplay =
+      resolvedActor?.name || payload.collaboratorName || payload.mecanographicNumber || '';
+    const answeredByLabel = actorDisplay
+      ? `Gestor de Data R (${actorDisplay})`
+      : 'Gestor de Data R';
+
+    const actionSummary =
+      payload.event === 'ADD_DATE' ? 'Data adicionada no dia' : "R's tratado";
+    const metaParts: string[] = [];
+    if (actorDisplay) metaParts.push(`por ${actorDisplay}`);
+    if (payload.sku) metaParts.push(`SKU ${payload.sku}`);
+    if (payload.article) metaParts.push(payload.article);
+    if (payload.details) metaParts.push(payload.details);
+    const autoObservation = `Automático via Gestor de Data R — ${actionSummary}${
+      metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : ''
+    }`;
+
+    const updatedTasks: DailyTask[] = [];
+    let alreadyCompletedCount = 0;
+    let skippedNonPendingCount = 0;
+
+    for (const task of selectedTasks) {
+      if (task.status === 'FEITA') {
+        alreadyCompletedCount++;
+        continue;
+      }
+      if (task.status !== 'POR_ASSINALAR') {
+        skippedNonPendingCount++;
+        continue;
+      }
+
+      if (!Array.isArray(task.history)) task.history = [];
+      task.history.push({
+        status: task.status,
+        observation: task.observation,
+        answeredAt: task.answeredAt || nowIso,
+        answeredBy: task.answeredBy || answeredByLabel,
+      });
+
+      task.status = 'FEITA';
+      task.observation = task.observation
+        ? `${task.observation} | ${autoObservation}`
+        : autoObservation;
+      task.answeredAt = nowIso;
+      task.answeredBy = answeredByLabel;
+      task.updatedAt = nowIso;
+      updatedTasks.push(task);
+    }
+
+    if (updatedTasks.length > 0) {
+      const affectedMecs = Array.from(new Set(updatedTasks.map(t => t.mecanographicNumber)));
+      const syncOps: Promise<any>[] = updatedTasks.map(task =>
+        this.persistToFirestore('tasks', task.id, task)
+      );
+
+      for (const mec of affectedMecs) {
+        const updatedIpaSnap = this.snapshotLiveDayForIpa(mec, targetDate, {
+          forceIfSnapshotExists: true,
+        });
+        if (updatedIpaSnap) {
+          syncOps.push(
+            this.persistToFirestore('statistics', updatedIpaSnap.id, {
+              ...updatedIpaSnap,
+              docType: 'IPA_DAY_SNAPSHOT',
+            })
+          );
+        }
+      }
+
+      const taskSummary = updatedTasks
+        .map(t => `"${t.description}" (${t.collaboratorName})`)
+        .join(', ');
+      this.logAudit(
+        resolvedActor?.mecanographicNumber || 'INTEGRACAO',
+        answeredByLabel,
+        'INTEGRACAO_GESTOR_DATA_R',
+        'Tarefa',
+        `Evento ${payload.event} em ${targetDate} concluiu automaticamente ${updatedTasks.length} tarefa(s): ${taskSummary}`
+      );
+
+      this.save();
+      await this.waitBrieflyForFirestore(Promise.all(syncOps));
+    }
+
+    return {
+      success: true,
+      event: payload.event,
+      date: targetDate,
+      matchMode,
+      updatedCount: updatedTasks.length,
+      alreadyCompletedCount,
+      skippedNonPendingCount,
+      updatedTasks: updatedTasks.map(t => ({
+        id: t.id,
+        description: t.description,
+        mecanographicNumber: t.mecanographicNumber,
+        collaboratorName: t.collaboratorName,
+        date: t.date,
+        status: t.status,
+      })),
     };
   }
 }
