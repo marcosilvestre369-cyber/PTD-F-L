@@ -2,7 +2,10 @@ import type { Collaborator, Article, DailyTask, MealSchedule, StockRecord } from
 
 // 2.1 Lista inicial fornecida no PRP
 // Administradores: 56359 MARCO SILVESTRE e 436450 YASMIN SILVA
-// Colaboradores confirmados: 456516 TOMAS RIBEIRO e 456466 JORGE MARINHO
+// Colaboradores confirmados: 456466 JORGE MARINHO
+export const REMOVED_COLLABORATOR_NUMBERS: string[] = ['456516', '456365'];
+export const REMOVED_COLLABORATOR_IDS: string[] = ['colab-456516', 'colab-456365'];
+
 export const INITIAL_COLLABORATORS: Collaborator[] = [
   {
     id: 'colab-338118',
@@ -17,15 +20,6 @@ export const INITIAL_COLLABORATORS: Collaborator[] = [
     id: 'colab-35317',
     mecanographicNumber: '35317',
     name: 'ANTONIO MOTA',
-    role: 'COLABORADOR',
-    status: 'ATIVO',
-    createdAt: '2026-11-07T00:00:00.000Z',
-    updatedAt: '2026-11-07T00:00:00.000Z',
-  },
-  {
-    id: 'colab-456516',
-    mecanographicNumber: '456516', // Confirmado no PRP
-    name: 'TOMAS RIBEIRO',
     role: 'COLABORADOR',
     status: 'ATIVO',
     createdAt: '2026-11-07T00:00:00.000Z',
@@ -170,15 +164,6 @@ export const INITIAL_COLLABORATORS: Collaborator[] = [
     id: 'colab-456412',
     mecanographicNumber: '456412',
     name: 'HELENA ELEUTERIO',
-    role: 'COLABORADOR',
-    status: 'ATIVO',
-    createdAt: '2026-11-07T00:00:00.000Z',
-    updatedAt: '2026-11-07T00:00:00.000Z',
-  },
-  {
-    id: 'colab-456365',
-    mecanographicNumber: '456365',
-    name: 'GINA MENDES',
     role: 'COLABORADOR',
     status: 'ATIVO',
     createdAt: '2026-11-07T00:00:00.000Z',

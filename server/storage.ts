@@ -96,6 +96,8 @@ import {
   CATALOG_VERSION,
   CATALOG_UPDATED_AT,
   REMOVED_CATALOG_IDS,
+  REMOVED_COLLABORATOR_NUMBERS,
+  REMOVED_COLLABORATOR_IDS,
 } from './initialData.ts';
 import {
   syncAllToFirestore,
@@ -1201,6 +1203,7 @@ class StorageManager {
 
     // Passo 3: Reconstruir e/ou atualizar snapshots IPA e tarefas vivas a partir de todas as auditorias ASSINALAR_TAREFA
     for (const audited of auditAnswersByKey.values()) {
+      if (this.isExcludedFromTasks(audited.mecanographicNumber)) continue;
       const normDesc = this.normalizeIpaTaskDesc(audited.description);
       const prevDate = shiftDateIso(audited.date, -1);
 
@@ -1491,6 +1494,18 @@ class StorageManager {
             'RESET_INICIO_OFICIAL',
             'Sistema',
             `Reset oficial para arranque em ${OFFICIAL_LAUNCH_DATE}: ${launchReset.deletedStockIds.length} stocks, ${launchReset.deletedPdeIds.length} PDEs, ${launchReset.deletedTaskIds.length} tarefas anteriores e ${launchReset.resetTaskCount} estados de teste limpos; IPA reposto a zero.`
+          );
+        }
+
+        // Remover definitivamente colaboradores que já não pertencem aos quadros
+        const localRemovedColabs = this.purgeRemovedCollaborators();
+        if (localRemovedColabs.changed) {
+          this.logAudit(
+            'SISTEMA',
+            'Quadros',
+            'APAGAR_COLABORADOR_DEFINITIVO',
+            'Colaborador',
+            `Remoção definitiva de colaboradores fora dos quadros (${REMOVED_COLLABORATOR_NUMBERS.join(', ')}): ${localRemovedColabs.deletedCollaboratorIds.length} perfil(is), ${localRemovedColabs.deletedTaskIds.length} tarefa(s), ${localRemovedColabs.deletedMealIds.length} refeição(ões), ${localRemovedColabs.deletedNotificationIds.length} notificação(ões) e ${localRemovedColabs.deletedStatisticIds.length} registo(s) estatístico(s)/férias removidos.`
           );
         }
 
@@ -1851,11 +1866,142 @@ class StorageManager {
     return modified;
   }
 
+  private isRemovedCollaborator(
+    mecanographicNumber?: string | null,
+    id?: string | null
+  ): boolean {
+    const mec = String(mecanographicNumber || '').trim();
+    const colabId = String(id || '').trim();
+    if (mec && REMOVED_COLLABORATOR_NUMBERS.includes(mec)) return true;
+    if (colabId && REMOVED_COLLABORATOR_IDS.includes(colabId)) return true;
+    return false;
+  }
+
+  private purgeRemovedCollaborators(): {
+    changed: boolean;
+    deletedCollaboratorIds: string[];
+    deletedTaskIds: string[];
+    deletedMealIds: string[];
+    deletedNotificationIds: string[];
+    deletedStatisticIds: string[];
+  } {
+    const deletedCollaboratorIds: string[] = [];
+    const deletedTaskIds: string[] = [];
+    const deletedMealIds: string[] = [];
+    const deletedNotificationIds: string[] = [];
+    const deletedStatisticIds: string[] = [];
+
+    const matchedIds = new Set<string>(REMOVED_COLLABORATOR_IDS);
+    for (const c of this.store.collaborators || []) {
+      if (this.isRemovedCollaborator(c.mecanographicNumber, c.id)) {
+        matchedIds.add(c.id);
+      }
+    }
+
+    const isRemovedRef = (mec?: string | null, id?: string | null) =>
+      this.isRemovedCollaborator(mec, id) || Boolean(id && matchedIds.has(id));
+
+    this.store.collaborators = (this.store.collaborators || []).filter(c => {
+      if (isRemovedRef(c.mecanographicNumber, c.id)) {
+        deletedCollaboratorIds.push(c.id);
+        return false;
+      }
+      return true;
+    });
+
+    this.store.tasks = (this.store.tasks || []).filter(t => {
+      if (isRemovedRef(t.mecanographicNumber, t.collaboratorId)) {
+        deletedTaskIds.push(t.id);
+        return false;
+      }
+      return true;
+    });
+
+    this.store.meals = (this.store.meals || []).filter(m => {
+      if (isRemovedRef(m.mecanographicNumber, m.collaboratorId)) {
+        deletedMealIds.push(m.id);
+        return false;
+      }
+      return true;
+    });
+
+    this.store.notifications = (this.store.notifications || []).filter(n => {
+      if (isRemovedRef(n.recipientNumber)) {
+        deletedNotificationIds.push(n.id);
+        return false;
+      }
+      return true;
+    });
+
+    this.store.vacationPeriods = (this.store.vacationPeriods || []).filter(v => {
+      if (isRemovedRef(v.mecanographicNumber, v.collaboratorId)) {
+        deletedStatisticIds.push(v.id);
+        return false;
+      }
+      return true;
+    });
+
+    this.store.vacationPopupAcks = (this.store.vacationPopupAcks || []).filter(a => {
+      if (isRemovedRef(a.mecanographicNumber)) {
+        deletedStatisticIds.push(a.id || `vac-ack-${a.mecanographicNumber}-${VACATION_YEAR}`);
+        return false;
+      }
+      return true;
+    });
+
+    this.store.ipaDaySnapshots = (this.store.ipaDaySnapshots || []).filter(s => {
+      if (isRemovedRef(s.mecanographicNumber)) {
+        deletedStatisticIds.push(s.id || this.getIpaDaySnapshotId(s.mecanographicNumber, s.date));
+        return false;
+      }
+      return true;
+    });
+
+    this.store.ipaAdjustments = (this.store.ipaAdjustments || []).filter(a => {
+      if (isRemovedRef(a.mecanographicNumber)) {
+        deletedStatisticIds.push(a.id || `ipa-adj-${a.mecanographicNumber}-${a.year}`);
+        return false;
+      }
+      return true;
+    });
+
+    this.store.salesPopupAcks = (this.store.salesPopupAcks || []).filter(a => {
+      if (isRemovedRef(a.mecanographicNumber)) {
+        deletedStatisticIds.push(a.id || `sales-ack-${a.mecanographicNumber}`);
+        return false;
+      }
+      return true;
+    });
+
+    const changed =
+      deletedCollaboratorIds.length > 0 ||
+      deletedTaskIds.length > 0 ||
+      deletedMealIds.length > 0 ||
+      deletedNotificationIds.length > 0 ||
+      deletedStatisticIds.length > 0;
+
+    return {
+      changed,
+      deletedCollaboratorIds,
+      deletedTaskIds,
+      deletedMealIds,
+      deletedNotificationIds,
+      deletedStatisticIds,
+    };
+  }
+
   private async hydrateFromFirestore(): Promise<void> {
     let remoteArticlesMap = new Map<string, Article>();
     let hasRemoteSnapshot = false;
     let isRemoteCompletelyEmpty = false;
     let remoteLaunchCleanup: ReturnType<StorageManager['applyOfficialLaunchReset']> | null = null;
+    const removedColabRemoteIds = {
+      collaborators: new Set<string>(),
+      tasks: new Set<string>(),
+      meals: new Set<string>(),
+      notifications: new Set<string>(),
+      statistics: new Set<string>(),
+    };
     const deltaTasksToPush: DailyTask[] = [];
     const deltaStocksToPush: StockRecord[] = [];
     const deltaPdesToPush: PdeRequest[] = [];
@@ -1879,13 +2025,22 @@ class StorageManager {
         const removedSet = new Set(REMOVED_CATALOG_IDS);
         remoteArticlesMap = new Map((remote.articles || []).map(a => [a.id, a]));
 
-        // 1. Colaboradores (preservar edições/adições/remoções guardadas na nuvem)
+        // 1. Colaboradores (preservar edições/adições/remoções guardadas na nuvem, excluindo colaboradores apagados definitivamente)
         if (remote.collaborators && remote.collaborators.length > 0) {
+          const validRemoteColabs: Collaborator[] = [];
+          for (const rc of remote.collaborators) {
+            if (this.isRemovedCollaborator(rc.mecanographicNumber, rc.id)) {
+              removedColabRemoteIds.collaborators.add(rc.id);
+              continue;
+            }
+            validRemoteColabs.push(rc);
+          }
+
           if (!this.hadLocalStore) {
-            this.store.collaborators = [...remote.collaborators];
+            this.store.collaborators = [...validRemoteColabs];
           } else {
             const colabMap = new Map(this.store.collaborators.map(c => [c.id, c]));
-            for (const rc of remote.collaborators) {
+            for (const rc of validRemoteColabs) {
               if (this.mutatedKeys.has(`collaborators:${rc.id}`)) continue;
               const local = colabMap.get(rc.id);
               if (!local || (rc.updatedAt || '') >= (local.updatedAt || '')) {
@@ -1929,6 +2084,10 @@ class StorageManager {
           const taskMap = new Map(this.store.tasks.map(t => [t.id, t]));
           const remoteTaskMap = new Map<string, DailyTask>();
           for (const rt of remote.tasks) {
+            if (this.isRemovedCollaborator(rt.mecanographicNumber, rt.collaboratorId)) {
+              removedColabRemoteIds.tasks.add(rt.id);
+              continue;
+            }
             if (rt.mecanographicNumber === '56359') continue;
             remoteTaskMap.set(rt.id, rt);
             if (this.mutatedKeys.has(`tasks:${rt.id}`)) continue;
@@ -1952,6 +2111,10 @@ class StorageManager {
         if (remote.meals && remote.meals.length > 0) {
           const mealMap = new Map(this.store.meals.map(m => [m.id, m]));
           for (const rm of remote.meals) {
+            if (this.isRemovedCollaborator(rm.mecanographicNumber, rm.collaboratorId)) {
+              removedColabRemoteIds.meals.add(rm.id);
+              continue;
+            }
             if (rm.importId && staleRemoteImportIds.has(rm.importId)) {
               staleRemoteMealIds.push(rm.id);
               continue;
@@ -2022,6 +2185,10 @@ class StorageManager {
         if (remote.notifications && remote.notifications.length > 0) {
           const notifMap = new Map(this.store.notifications.map(n => [n.id, n]));
           for (const rn of remote.notifications) {
+            if (this.isRemovedCollaborator(rn.recipientNumber)) {
+              removedColabRemoteIds.notifications.add(rn.id);
+              continue;
+            }
             if (this.mutatedKeys.has(`notifications:${rn.id}`)) continue;
             const local = notifMap.get(rn.id);
             if (!local || (!local.read && rn.read)) {
@@ -2077,6 +2244,10 @@ class StorageManager {
           for (const ra of remote.salesPopupAcks) {
             if (!ra || !ra.mecanographicNumber) continue;
             const docId = ra.id || `sales-ack-${ra.mecanographicNumber}`;
+            if (this.isRemovedCollaborator(ra.mecanographicNumber)) {
+              removedColabRemoteIds.statistics.add(docId);
+              continue;
+            }
             if (this.mutatedKeys.has(`statistics:${docId}`)) continue;
             const local = ackMap.get(ra.mecanographicNumber);
             if (!local || (ra.seenAt && (!local.seenAt || ra.seenAt >= local.seenAt))) {
@@ -2093,8 +2264,12 @@ class StorageManager {
             if (!rsnap || !rsnap.mecanographicNumber || !rsnap.date || !Array.isArray(rsnap.tasks)) {
               continue;
             }
-            if (rsnap.mecanographicNumber === '56359') continue;
             const docId = rsnap.id || this.getIpaDaySnapshotId(rsnap.mecanographicNumber, rsnap.date);
+            if (this.isRemovedCollaborator(rsnap.mecanographicNumber)) {
+              removedColabRemoteIds.statistics.add(docId);
+              continue;
+            }
+            if (rsnap.mecanographicNumber === '56359') continue;
             if (this.mutatedKeys.has(`statistics:${docId}`)) continue;
             const merged = this.upsertIpaDaySnapshot(rsnap.mecanographicNumber, rsnap.date, rsnap.tasks);
             if (merged) changed = true;
@@ -2108,6 +2283,10 @@ class StorageManager {
           for (const radj of remote.ipaAdjustments) {
             if (!radj || !radj.mecanographicNumber || !radj.year) continue;
             const docId = radj.id || `ipa-adj-${radj.mecanographicNumber}-${radj.year}`;
+            if (this.isRemovedCollaborator(radj.mecanographicNumber)) {
+              removedColabRemoteIds.statistics.add(docId);
+              continue;
+            }
             if (this.mutatedKeys.has(`statistics:${docId}`)) continue;
             const key = `${radj.mecanographicNumber}::${radj.year}`;
             const local = adjMap.get(key);
@@ -2126,6 +2305,10 @@ class StorageManager {
           );
           for (const rv of remote.vacationPeriods) {
             if (!rv || !rv.id || !rv.mecanographicNumber) continue;
+            if (this.isRemovedCollaborator(rv.mecanographicNumber, rv.collaboratorId)) {
+              removedColabRemoteIds.statistics.add(rv.id);
+              continue;
+            }
             if (this.mutatedKeys.has(`statistics:${rv.id}`)) continue;
             const local = vacMap.get(rv.id);
             if (!local || (rv.updatedAt && (!local.updatedAt || rv.updatedAt >= local.updatedAt))) {
@@ -2145,6 +2328,10 @@ class StorageManager {
           for (const ra of remote.vacationPopupAcks) {
             if (!ra || !ra.mecanographicNumber) continue;
             const docId = ra.id || `vac-ack-${ra.mecanographicNumber}-${VACATION_YEAR}`;
+            if (this.isRemovedCollaborator(ra.mecanographicNumber)) {
+              removedColabRemoteIds.statistics.add(docId);
+              continue;
+            }
             if (this.mutatedKeys.has(`statistics:${docId}`)) continue;
             const local = vacAckMap.get(ra.mecanographicNumber);
             if (!local || (ra.seenAt && (!local.seenAt || ra.seenAt >= local.seenAt))) {
@@ -2220,6 +2407,17 @@ class StorageManager {
             p => p.submittedByNumber === '50813' || p.resolvedByNumber === '50813'
           );
           if (henriquePdes.length > 0) await syncDocumentsBatch('pdes', henriquePdes);
+        }
+
+        // Garantir purga definitiva de colaboradores fora dos quadros também após hidratação do Firestore
+        const postHydratePurge = this.purgeRemovedCollaborators();
+        for (const id of postHydratePurge.deletedCollaboratorIds) removedColabRemoteIds.collaborators.add(id);
+        for (const id of postHydratePurge.deletedTaskIds) removedColabRemoteIds.tasks.add(id);
+        for (const id of postHydratePurge.deletedMealIds) removedColabRemoteIds.meals.add(id);
+        for (const id of postHydratePurge.deletedNotificationIds) removedColabRemoteIds.notifications.add(id);
+        for (const id of postHydratePurge.deletedStatisticIds) removedColabRemoteIds.statistics.add(id);
+        if (postHydratePurge.changed) {
+          changed = true;
         }
 
         // Aplicar reset oficial de pré-arranque (23/11/2026) também sobre os dados vindos do Firestore
@@ -2327,6 +2525,34 @@ class StorageManager {
         if (remoteLaunchCleanup.resetTasks.length > 0) {
           await syncDocumentsBatch('tasks', remoteLaunchCleanup.resetTasks);
         }
+      }
+
+      // Apagar definitivamente do Firestore os colaboradores removidos dos quadros e respetivos registos
+      const remoteRemovedTotal =
+        removedColabRemoteIds.collaborators.size +
+        removedColabRemoteIds.tasks.size +
+        removedColabRemoteIds.meals.size +
+        removedColabRemoteIds.notifications.size +
+        removedColabRemoteIds.statistics.size;
+      if (remoteRemovedTotal > 0) {
+        if (removedColabRemoteIds.collaborators.size > 0) {
+          await deleteDocumentsBatch('collaborators', Array.from(removedColabRemoteIds.collaborators));
+        }
+        if (removedColabRemoteIds.tasks.size > 0) {
+          await deleteDocumentsBatch('tasks', Array.from(removedColabRemoteIds.tasks));
+        }
+        if (removedColabRemoteIds.meals.size > 0) {
+          await deleteDocumentsBatch('meals', Array.from(removedColabRemoteIds.meals));
+        }
+        if (removedColabRemoteIds.notifications.size > 0) {
+          await deleteDocumentsBatch('notifications', Array.from(removedColabRemoteIds.notifications));
+        }
+        if (removedColabRemoteIds.statistics.size > 0) {
+          await deleteDocumentsBatch('statistics', Array.from(removedColabRemoteIds.statistics));
+        }
+        console.log(
+          `[Firebase] Colaboradores fora dos quadros purgados definitivamente: ${removedColabRemoteIds.collaborators.size} perfil(is), ${removedColabRemoteIds.tasks.size} tarefa(s), ${removedColabRemoteIds.meals.size} refeição(ões), ${removedColabRemoteIds.notifications.size} notificação(ões), ${removedColabRemoteIds.statistics.size} estatística(s)/férias.`
+        );
       }
 
       const localArtMap = new Map(this.store.articles.map(a => [a.id, a]));
@@ -3236,6 +3462,7 @@ class StorageManager {
 
   private isExcludedFromTasks(mecanographicNumber: string): boolean {
     if (mecanographicNumber === '56359') return true;
+    if (this.isRemovedCollaborator(mecanographicNumber)) return true;
     const colab = this.store.collaborators.find(c => c.mecanographicNumber === mecanographicNumber);
     return Boolean(
       colab && (colab.role === 'ADMIN' || colab.role === 'ADMIN_2' || colab.role === 'GESTOR_STOCKS_PDE')
