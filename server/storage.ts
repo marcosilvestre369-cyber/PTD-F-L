@@ -6762,23 +6762,54 @@ class StorageManager {
 
   // ---------------- INTEGRAÇÃO AUTOMÁTICA: GESTOR DE DATA R ----------------
 
+  private normalizeMecanographicForMatch(raw?: string): string {
+    if (!raw) return '';
+    const trimmed = raw.trim();
+    const digitsOnly = trimmed.replace(/\D+/g, '');
+    if (digitsOnly) {
+      return digitsOnly.replace(/^0+/, '') || '0';
+    }
+    return normalizeIntegrationText(trimmed);
+  }
+
   private resolveCollaboratorForIntegration(
     mecanographicNumber?: string,
-    collaboratorName?: string
+    collaboratorName?: string,
+    candidateTasks?: DailyTask[]
   ): { mecanographicNumber?: string; name?: string } | null {
     const cleanMec = mecanographicNumber?.trim();
-    if (cleanMec) {
-      const byMec = this.store.collaborators.find(
-        c => c.mecanographicNumber.trim() === cleanMec
+    const cleanName = collaboratorName?.trim();
+
+    const findByMec = (mecCandidate: string) => {
+      const exact = this.store.collaborators.find(
+        c => c.mecanographicNumber.trim() === mecCandidate
       );
+      if (exact) return exact;
+      const normTarget = this.normalizeMecanographicForMatch(mecCandidate);
+      if (!normTarget) return undefined;
+      return this.store.collaborators.find(
+        c => this.normalizeMecanographicForMatch(c.mecanographicNumber) === normTarget
+      );
+    };
+
+    if (cleanMec) {
+      const byMec = findByMec(cleanMec);
       if (byMec) {
         return { mecanographicNumber: byMec.mecanographicNumber, name: byMec.name };
       }
-      return { mecanographicNumber: cleanMec, name: collaboratorName?.trim() || undefined };
+      return { mecanographicNumber: cleanMec, name: cleanName || undefined };
     }
 
-    const cleanName = collaboratorName?.trim();
     if (!cleanName) return null;
+
+    // Se collaboratorName vier no formato "436450 - YASMIN" ou "YASMIN (436450)", tentar número mecanográfico embutido
+    const embeddedNumberMatch = cleanName.match(/\b(\d{4,10})\b/);
+    if (embeddedNumberMatch) {
+      const byEmbedded = findByMec(embeddedNumberMatch[1]);
+      if (byEmbedded) {
+        return { mecanographicNumber: byEmbedded.mecanographicNumber, name: byEmbedded.name };
+      }
+    }
 
     const normTarget = normalizeIntegrationText(cleanName);
     const exactMatch = this.store.collaborators.find(
@@ -6789,26 +6820,53 @@ class StorageManager {
     }
 
     const targetTokens = normTarget.split(' ').filter(Boolean);
-    if (targetTokens.length >= 2) {
-      const tokenMatches = this.store.collaborators.filter(c => {
-        const colabTokens = normalizeIntegrationText(c.name).split(' ').filter(Boolean);
-        return targetTokens.every(tok => colabTokens.includes(tok));
-      });
-      if (tokenMatches.length === 1) {
-        return {
-          mecanographicNumber: tokenMatches[0].mecanographicNumber,
-          name: tokenMatches[0].name,
-        };
+    const matchInPool = (pool: Array<{ mecanographicNumber: string; name: string }>) => {
+      if (targetTokens.length >= 2) {
+        const tokenMatches = pool.filter(c => {
+          const colabTokens = normalizeIntegrationText(c.name).split(' ').filter(Boolean);
+          return targetTokens.every(tok => colabTokens.includes(tok));
+        });
+        if (tokenMatches.length === 1) return tokenMatches[0];
+
+        // Também aceitar correspondência onde todos os tokens do nome curto do colaborador estão no nome completo enviado
+        const reverseMatches = pool.filter(c => {
+          const colabTokens = normalizeIntegrationText(c.name).split(' ').filter(Boolean);
+          return colabTokens.length >= 2 && colabTokens.every(tok => targetTokens.includes(tok));
+        });
+        if (reverseMatches.length === 1) return reverseMatches[0];
+      } else if (targetTokens.length === 1) {
+        const firstTokenMatches = pool.filter(c => {
+          const colabTokens = normalizeIntegrationText(c.name).split(' ').filter(Boolean);
+          return colabTokens[0] === targetTokens[0];
+        });
+        if (firstTokenMatches.length === 1) return firstTokenMatches[0];
       }
-    } else if (targetTokens.length === 1) {
-      const firstTokenMatches = this.store.collaborators.filter(c => {
-        const colabTokens = normalizeIntegrationText(c.name).split(' ').filter(Boolean);
-        return colabTokens[0] === targetTokens[0];
-      });
-      if (firstTokenMatches.length === 1) {
+      return null;
+    };
+
+    const allColabsMatch = matchInPool(this.store.collaborators);
+    if (allColabsMatch) {
+      return {
+        mecanographicNumber: allColabsMatch.mecanographicNumber,
+        name: allColabsMatch.name,
+      };
+    }
+
+    // Desempate seguro pelos colaboradores que efetivamente têm a tarefa nesse dia
+    if (candidateTasks && candidateTasks.length > 0) {
+      const uniqueTaskColabs = Array.from(
+        new Map(
+          candidateTasks.map(t => [
+            t.mecanographicNumber,
+            { mecanographicNumber: t.mecanographicNumber, name: t.collaboratorName },
+          ])
+        ).values()
+      );
+      const dayPoolMatch = matchInPool(uniqueTaskColabs);
+      if (dayPoolMatch) {
         return {
-          mecanographicNumber: firstTokenMatches[0].mecanographicNumber,
-          name: firstTokenMatches[0].name,
+          mecanographicNumber: dayPoolMatch.mecanographicNumber,
+          name: dayPoolMatch.name,
         };
       }
     }
@@ -6861,35 +6919,61 @@ class StorageManager {
     const resolvedActor = hasCollaboratorHint
       ? this.resolveCollaboratorForIntegration(
           payload.mecanographicNumber,
-          payload.collaboratorName
+          payload.collaboratorName,
+          matchingDayTasks
         )
       : null;
 
     let selectedTasks: DailyTask[] = [];
-    let matchMode: 'COLLABORATOR' | 'DAY_FALLBACK' | 'ALL' = 'ALL';
+    let matchMode: 'COLLABORATOR' | 'DAY_FALLBACK' | 'ALL' = 'COLLABORATOR';
 
-    if (payload.scope === 'COLLABORATOR' && hasCollaboratorHint) {
+    if (payload.scope === 'ALL') {
+      selectedTasks = matchingDayTasks;
+      matchMode = 'ALL';
+    } else {
+      // Comportamento padrão obrigatório: marcar APENAS as tarefas do colaborador que adicionou/tratou a data R.
+      // Nunca marcar tarefas de outros colaboradores caso o colaborador não venha identificado.
+      if (!hasCollaboratorHint) {
+        return {
+          success: false,
+          statusCode: 400,
+          error:
+            'Evento sem identificação do colaborador (envie mecanographicNumber ou collaboratorName para marcar apenas a tarefa desse colaborador).',
+        };
+      }
+
       const actorMec = resolvedActor?.mecanographicNumber?.trim();
+      const actorMecNorm = this.normalizeMecanographicForMatch(actorMec);
       const actorNormName = resolvedActor?.name
         ? normalizeIntegrationText(resolvedActor.name)
+        : payload.collaboratorName
+        ? normalizeIntegrationText(payload.collaboratorName)
         : '';
+      const actorTokens = actorNormName ? actorNormName.split(' ').filter(Boolean) : [];
 
       const belongsToActor = (task: DailyTask) => {
         if (actorMec && task.mecanographicNumber.trim() === actorMec) return true;
-        if (actorNormName && normalizeIntegrationText(task.collaboratorName) === actorNormName) {
+        if (
+          actorMecNorm &&
+          this.normalizeMecanographicForMatch(task.mecanographicNumber) === actorMecNorm
+        ) {
           return true;
+        }
+        const taskNormName = normalizeIntegrationText(task.collaboratorName);
+        if (actorNormName && taskNormName === actorNormName) {
+          return true;
+        }
+        if (actorTokens.length >= 2) {
+          const taskTokens = taskNormName.split(' ').filter(Boolean);
+          if (actorTokens.every(tok => taskTokens.includes(tok))) {
+            return true;
+          }
         }
         return false;
       };
 
       selectedTasks = matchingDayTasks.filter(belongsToActor);
       matchMode = 'COLLABORATOR';
-    } else {
-      // Comportamento padrão (AUTO / ALL): sempre que alguém adiciona uma data no dia
-      // marca todas as tarefas VERIFICAR R's e VALIDADES do dia; sempre que alguém trata um R's
-      // marca todas as tarefas DEPRECIADOS (APP R's) e DEPRECIADOS (PML) do dia.
-      selectedTasks = matchingDayTasks;
-      matchMode = 'ALL';
     }
 
     const nowIso = new Date().toISOString();
@@ -7063,14 +7147,23 @@ class StorageManager {
             `[GestorDataR] Firestore ${docItem.source}:${docItem.collectionName}/${docItem.id} -> ${parsed.data.event} (${result.date}): ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s), ${matchingCount} tarefa(s) alvo no dia.`
           );
 
-          // Só marcar como processado se já existiam tarefas para o dia (caso contrário mantém pendente até a escala ser carregada)
-          if (updatedCount > 0 || alreadyCompleted > 0 || (result.skippedNonPendingCount || 0) > 0) {
+          // Marcar como processado quando já existe escala/tarefas alvo para esse dia
+          // (se o colaborador específico não tinha essa tarefa atribuída no dia, evita ficar preso em loop)
+          if (
+            updatedCount > 0 ||
+            alreadyCompleted > 0 ||
+            (result.skippedNonPendingCount || 0) > 0 ||
+            matchingCount > 0
+          ) {
             await markGestorDataREventProcessedInFirestore(
               docItem.id,
               {
                 status: 'PROCESSED',
                 updatedCount,
-                note: `${parsed.data.event} em ${result.date}: ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s).`,
+                note:
+                  updatedCount > 0 || alreadyCompleted > 0
+                    ? `${parsed.data.event} em ${result.date}: ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s).`
+                    : `${parsed.data.event} em ${result.date}: colaborador sem tarefa alvo atribuída neste dia.`,
               },
               docItem.collectionName,
               docItem.source

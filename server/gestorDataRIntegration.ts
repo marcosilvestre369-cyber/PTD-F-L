@@ -255,19 +255,50 @@ export function parseGestorDataREventPayload(
     }
   }
 
-  const mecRes = sanitizeOptionalString(
-    record.mecanographicNumber ?? record.mecanografico ?? record.employeeNumber ?? record.userId,
-    32
-  );
+  const nestedUser =
+    record.user && typeof record.user === 'object' && !Array.isArray(record.user)
+      ? (record.user as Record<string, unknown>)
+      : null;
+
+  const rawMec =
+    record.mecanographicNumber ??
+    record.mecanografico ??
+    record.numeroMecanografico ??
+    record.numMecanografico ??
+    record.employeeNumber ??
+    record.mec ??
+    record.collaboratorNumber ??
+    record.collaboratorId ??
+    record.userId ??
+    nestedUser?.mecanographicNumber ??
+    nestedUser?.mecanografico ??
+    nestedUser?.employeeNumber ??
+    nestedUser?.id;
+
+  const mecRes = sanitizeOptionalString(rawMec, 32);
   if (!mecRes.valid) {
     return { ok: false, error: 'Campo "mecanographicNumber" inválido.' };
   }
 
-  const nameRes = sanitizeOptionalString(
-    record.collaboratorName ?? record.colaborador ?? record.userName ?? record.name ?? record.author,
-    120,
-    { truncate: true }
-  );
+  const rawName =
+    record.collaboratorName ??
+    record.colaborador ??
+    record.nomeColaborador ??
+    record.nome ??
+    record.userName ??
+    record.username ??
+    record.name ??
+    record.author ??
+    record.createdBy ??
+    record.treatedBy ??
+    record.tratadoPor ??
+    record.adicionadoPor ??
+    (typeof record.user === 'string' ? record.user : undefined) ??
+    nestedUser?.collaboratorName ??
+    nestedUser?.name ??
+    nestedUser?.nome;
+
+  const nameRes = sanitizeOptionalString(rawName, 120, { truncate: true });
   if (!nameRes.valid) {
     return { ok: false, error: 'Campo "collaboratorName" inválido.' };
   }
@@ -299,7 +330,7 @@ export function parseGestorDataREventPayload(
   if (!scopeRes.valid) {
     return { ok: false, error: 'Campo "scope" inválido.' };
   }
-  let scope: GestorDataRScope = 'AUTO';
+  let scope: GestorDataRScope = 'COLLABORATOR';
   if (scopeRes.value) {
     const normScope = normalizeIntegrationText(scopeRes.value);
     if (normScope === 'AUTO' || normScope === 'COLLABORATOR' || normScope === 'ALL') {
