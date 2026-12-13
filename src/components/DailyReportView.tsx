@@ -55,8 +55,13 @@ function getStockStatusBadgeClass(status: string): string {
   return 'bg-danger-tint text-danger-ink border border-danger-border font-bold';
 }
 
-export const DailyReportView: React.FC<DailyReportViewProps> = ({ currentUser, selectedDate }) => {
-  const isAdmin = currentUser.role === 'ADMIN';
+function formatIpCell(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  const normalized = Object.is(val, -0) ? 0 : val;
+  return normalized.toFixed(2).replace('.', ',');
+}
+
+export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }) => {
   // 1- Opção de escolher entre 4 tipos de relatório em 3 períodos temporais
   const [reportScope, setReportScope] = useState<ReportScope>('TODOS');
   const [reportPeriod, setReportPeriod] = useState<ReportPeriod>('DIA');
@@ -867,7 +872,7 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ currentUser, s
               ) : (
                 <div className="bg-surface-card rounded-2xl border border-line shadow-xs overflow-hidden">
                   <div className="overflow-x-auto w-full max-w-full">
-                    <table className="w-full text-left text-xs min-w-[780px]">
+                    <table className="w-full text-left text-xs min-w-[880px]">
                       <thead className="bg-surface-container border-b border-line text-on-surface-muted font-semibold">
                         <tr>
                           <th className="py-2.5 px-3.5">Nº Mec.</th>
@@ -879,7 +884,9 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ currentUser, s
                           <th className="py-2.5 px-3.5">
                             Taxa de Cumprimento ({reportPeriod === 'SEMANA' ? 'Semana' : reportPeriod === 'MES' ? 'Mês' : reportPeriod === 'ANO' ? 'Ano' : 'Dia'})
                           </th>
-                          <th className="py-2.5 px-3.5 text-right">IPA ({effectiveDate.slice(0, 4)})</th>
+                          <th className="py-2.5 px-3.5 text-right">IP Dia</th>
+                          <th className="py-2.5 px-3.5 text-right">IP Mês</th>
+                          <th className="py-2.5 px-3.5 text-right">IP Ano ({effectiveDate.slice(0, 4)})</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-line-subtle">
@@ -931,23 +938,32 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ currentUser, s
                                   </span>
                                 </div>
                               </td>
-                              {c.annualScore?.eligible ? (
-                                <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-black text-amber-ink whitespace-nowrap">
-                                  <span
-                                    className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-amber-tint border border-amber-border"
-                                    title={
-                                      isAdmin && typeof c.annualScore.ipaLevel === 'number' && typeof c.annualScore.rawTotalPoints === 'number'
-                                        ? `Base ${(Object.is(c.annualScore.rawTotalPoints, -0) ? 0 : c.annualScore.rawTotalPoints).toFixed(1).replace('.', ',')} × Nível ${c.annualScore.ipaLevel.toFixed(2).replace('.', ',')} × 20`
-                                        : undefined
-                                    }
-                                  >
-                                    {(Object.is(c.annualScore.totalPoints, -0) ? 0 : c.annualScore.totalPoints).toFixed(2).replace('.', ',')}
-                                  </span>
-                                </td>
+                              {c.ipScore?.eligible ? (
+                                <>
+                                  <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-bold text-on-surface whitespace-nowrap">
+                                    {formatIpCell(c.ipScore.ipDia)}
+                                  </td>
+                                  <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-bold text-primary whitespace-nowrap">
+                                    {formatIpCell(c.ipScore.ipMes)}
+                                  </td>
+                                  <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-black text-on-surface whitespace-nowrap">
+                                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-surface-container border border-line">
+                                      {formatIpCell(c.ipScore.ipAno)}
+                                    </span>
+                                  </td>
+                                </>
                               ) : (
-                                <td className="py-2.5 px-3.5 text-right text-[11px] font-semibold text-on-surface-subtle italic whitespace-nowrap">
-                                  Isento
-                                </td>
+                                <>
+                                  <td className="py-2.5 px-3.5 text-right text-[11px] font-semibold text-on-surface-subtle italic whitespace-nowrap">
+                                    Isento
+                                  </td>
+                                  <td className="py-2.5 px-3.5 text-right text-[11px] font-semibold text-on-surface-subtle italic whitespace-nowrap">
+                                    Isento
+                                  </td>
+                                  <td className="py-2.5 px-3.5 text-right text-[11px] font-semibold text-on-surface-subtle italic whitespace-nowrap">
+                                    Isento
+                                  </td>
+                                </>
                               )}
                             </tr>
                           ))}

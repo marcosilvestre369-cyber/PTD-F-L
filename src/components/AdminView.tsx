@@ -35,8 +35,6 @@ import {
   Sprout,
 } from 'lucide-react';
 
-const IPA_LEVEL_OPTIONS = [0.01, 0.02, 0.03, 0.04, 0.05] as const;
-
 const REST_CYCLE_OPTIONS: ReadonlyArray<{ index: number; label: string }> = [
   { index: 0, label: 'Sábado e Domingo' },
   { index: 1, label: 'Quinta e Sexta' },
@@ -45,11 +43,6 @@ const REST_CYCLE_OPTIONS: ReadonlyArray<{ index: number; label: string }> = [
   { index: 4, label: 'Segunda e Terça' },
   { index: 5, label: 'Segunda e Domingo' },
 ];
-
-function formatIpaLevel(level?: number): string {
-  const val = typeof level === 'number' && Number.isFinite(level) ? level : 0.01;
-  return val.toFixed(2).replace('.', ',');
-}
 
 interface YearWeekOption {
   weekNumber: number;
@@ -183,8 +176,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<Role>('COLABORADOR');
   const [newContractType, setNewContractType] = useState<ContractType>('CONTRATO');
-  const [newIpaLevel, setNewIpaLevel] = useState<number>(0.01);
-  const [savingIpaColabId, setSavingIpaColabId] = useState<string | null>(null);
   const [savingContractColabId, setSavingContractColabId] = useState<string | null>(null);
   const [colabLoading, setColabLoading] = useState(false);
   const [colabError, setColabError] = useState<string | null>(null);
@@ -199,12 +190,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
     vacationShift: VacationShift;
     restCycleWeek1Index: number;
     vacationDaysEntitlement: number;
-    ipaLevel: number;
-    ipaAdjustmentYear: string;
-    ipaAdjustmentInput: string;
-    initialIpaAdjustment: number;
-    ipaAdjustmentNote: string;
-    currentIpaTotal: number | null;
   } | null>(null);
   const [editColabLoading, setEditColabLoading] = useState(false);
   const [editColabError, setEditColabError] = useState<string | null>(null);
@@ -295,7 +280,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
         newNumber.trim(),
         newName.trim(),
         newRole,
-        newRole === 'COLABORADOR' ? newIpaLevel : undefined,
         newRole === 'COLABORADOR' ? { contractType: newContractType } : undefined
       );
       setColabSuccess(`Colaborador ${newName.toUpperCase()} (${newNumber.trim()}) adicionado com sucesso.`);
@@ -303,7 +287,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
       setNewName('');
       setNewRole('COLABORADOR');
       setNewContractType('CONTRATO');
-      setNewIpaLevel(0.01);
       const updated = await api.getCollaborators();
       setCollaborators(updated);
     } catch (err: any) {
@@ -313,25 +296,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
     }
   };
 
-  const handleChangeIpaLevel = async (c: Collaborator, nextLevel: number) => {
-    if (c.role !== 'COLABORADOR') return;
-    setColabError(null);
-    setColabSuccess(null);
-    setSavingIpaColabId(c.id);
-    try {
-      const res = await api.updateCollaboratorIpaLevel(c.id, nextLevel);
-      setCollaborators(prev =>
-        prev.map(item => (item.id === c.id ? { ...item, ipaLevel: res.collaborator.ipaLevel } : item))
-      );
-      setColabSuccess(`Nível IPA de ${c.name} atualizado para ${formatIpaLevel(nextLevel)}.`);
-    } catch (err: any) {
-      setColabError(err.message || 'Erro ao atualizar nível IPA.');
-    } finally {
-      setSavingIpaColabId(null);
-    }
-  };
-
   const handleChangeContractType = async (c: Collaborator, nextContractType: ContractType) => {
+    if (c.role !== 'COLABORADOR') return;
     setColabError(null);
     setColabSuccess(null);
     setSavingContractColabId(c.id);
@@ -425,7 +391,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
 
   const handleOpenEditColab = (c: Collaborator) => {
     setEditColabError(null);
-    const currentYear = String(new Date().getFullYear());
     setEditingColab({
       id: c.id,
       mecanographicNumber: c.mecanographicNumber,
@@ -442,36 +407,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
         typeof c.vacationDaysEntitlement === 'number' && Number.isInteger(c.vacationDaysEntitlement)
           ? c.vacationDaysEntitlement
           : 22,
-      ipaLevel: typeof c.ipaLevel === 'number' && Number.isFinite(c.ipaLevel) ? c.ipaLevel : 0.01,
-      ipaAdjustmentYear: currentYear,
-      ipaAdjustmentInput: '0',
-      initialIpaAdjustment: 0,
-      ipaAdjustmentNote: '',
-      currentIpaTotal: null,
     });
-    if (c.role === 'COLABORADOR') {
-      api
-        .getCollaboratorIpaAdjustment(c.id, currentYear)
-        .then(res => {
-          const delta = res.adjustment?.pointsDelta ?? 0;
-          setEditingColab(prev =>
-            prev && prev.id === c.id
-              ? {
-                  ...prev,
-                  ipaAdjustmentYear: res.year || currentYear,
-                  ipaAdjustmentInput: delta === 0 ? '0' : String(delta).replace('.', ','),
-                  initialIpaAdjustment: delta,
-                  ipaAdjustmentNote: res.adjustment?.note || '',
-                  currentIpaTotal:
-                    typeof res.currentScore?.totalPoints === 'number'
-                      ? res.currentScore.totalPoints
-                      : null,
-                }
-              : prev
-          );
-        })
-        .catch(() => {});
-    }
   };
 
   const handleSaveEditColab = async (e: React.FormEvent) => {
@@ -483,35 +419,19 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
     setEditColabLoading(true);
 
     try {
+      const isColabRole = editingColab.role === 'COLABORADOR';
       const updatedColab = await api.updateCollaborator(editingColab.id, {
         mecanographicNumber: editingColab.mecanographicNumber.trim(),
         name: editingColab.name.trim(),
         role: editingColab.role,
         status: editingColab.status,
-        ipaLevel: editingColab.role === 'COLABORADOR' ? editingColab.ipaLevel : undefined,
-        contractType: editingColab.contractType,
-        vacationShift: editingColab.contractType === 'EFETIVO' ? editingColab.vacationShift : undefined,
+        contractType: isColabRole ? editingColab.contractType : undefined,
+        vacationShift: isColabRole && editingColab.contractType === 'EFETIVO' ? editingColab.vacationShift : undefined,
         restCycleWeek1Index:
-          editingColab.contractType === 'EFETIVO' ? editingColab.restCycleWeek1Index : undefined,
+          isColabRole && editingColab.contractType === 'EFETIVO' ? editingColab.restCycleWeek1Index : undefined,
         vacationDaysEntitlement:
-          editingColab.contractType === 'EFETIVO' ? editingColab.vacationDaysEntitlement : undefined,
+          isColabRole && editingColab.contractType === 'EFETIVO' ? editingColab.vacationDaysEntitlement : undefined,
       });
-
-      if (editingColab.role === 'COLABORADOR') {
-        const rawAdj = editingColab.ipaAdjustmentInput.trim().replace(',', '.');
-        const parsedAdj = rawAdj === '' ? 0 : Number(rawAdj);
-        if (!Number.isFinite(parsedAdj) || parsedAdj < -500 || parsedAdj > 500) {
-          throw new Error('O ajuste IPA deve ser um número válido entre -500 e +500.');
-        }
-        const roundedAdj = Math.round((parsedAdj + Number.EPSILON) * 100) / 100;
-        if (roundedAdj !== editingColab.initialIpaAdjustment) {
-          await api.setCollaboratorIpaAdjustment(editingColab.id, {
-            year: editingColab.ipaAdjustmentYear,
-            pointsDelta: roundedAdj,
-            note: editingColab.ipaAdjustmentNote.trim() || undefined,
-          });
-        }
-      }
 
       setColabSuccess(`Colaborador ${updatedColab.name} (Nº ${updatedColab.mecanographicNumber}) atualizado com sucesso.`);
       setEditingColab(null);
@@ -884,7 +804,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
               <span>Adicionar Novo Colaborador à Secção</span>
             </h2>
 
-            <form onSubmit={handleAddCollaborator} className="grid grid-cols-1 sm:grid-cols-6 gap-3 text-xs">
+            <form onSubmit={handleAddCollaborator} className="grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
               <div>
                 <label className="block font-bold text-on-surface-muted mb-1">
                   Nº Mecanográfico *
@@ -947,29 +867,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                 )}
               </div>
 
-              <div>
-                <label className="block font-bold text-on-surface-muted mb-1">
-                  Nível IPA (Fator)
-                </label>
-                {newRole === 'COLABORADOR' ? (
-                  <select
-                    value={newIpaLevel}
-                    onChange={e => setNewIpaLevel(Number(e.target.value))}
-                    className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono font-semibold"
-                  >
-                    {IPA_LEVEL_OPTIONS.map(lvl => (
-                      <option key={lvl} value={lvl}>
-                        {formatIpaLevel(lvl)}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <div className="w-full px-3 py-2 bg-surface-container/60 border border-line rounded-xl text-on-surface-subtle italic">
-                    Não aplicável
-                  </div>
-                )}
-              </div>
-
               <div className="flex items-end">
                 <button
                   type="submit"
@@ -990,7 +887,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                   Colaboradores Registados ({collaborators.length})
                 </h3>
                 <p className="text-xs text-on-surface-muted">
-                  Administrador da secção: 56359 MARCO SILVESTRE · Defina aqui o vínculo (Efetivo/Contrato) para marcação de férias 2027 e o nível IPA.
+                  Administrador da secção: 56359 MARCO SILVESTRE · Defina aqui o vínculo (Efetivo/Contrato) aplicável aos colaboradores para marcação de férias 2027.
                 </p>
               </div>
             </div>
@@ -1003,7 +900,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                     <th className="py-2.5 px-3.5">Colaborador</th>
                     <th className="py-2.5 px-3.5">Perfil</th>
                     <th className="py-2.5 px-3.5">Vínculo</th>
-                    <th className="py-2.5 px-3.5">Nível IPA</th>
                     <th className="py-2.5 px-3.5">Estado</th>
                     <th className="py-2.5 px-3.5 text-right">Ações de Gestão</th>
                   </tr>
@@ -1013,8 +909,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                     const isDeactivated = c.status === 'DESATIVADO';
                     const isColabProfile = c.role === 'COLABORADOR';
                     const currentContract: ContractType = c.contractType === 'EFETIVO' ? 'EFETIVO' : 'CONTRATO';
-                    const currentLevel =
-                      typeof c.ipaLevel === 'number' && Number.isFinite(c.ipaLevel) ? c.ipaLevel : 0.01;
 
                     return (
                       <tr key={c.id} className={`hover:bg-surface-container/60 transition-colors ${isDeactivated ? 'opacity-60' : ''}`}>
@@ -1048,7 +942,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                           </span>
                         </td>
                         <td className="py-2.5 px-3.5 whitespace-nowrap">
-                          {c.role !== 'ADMIN' ? (
+                          {isColabProfile ? (
                             !isDeactivated ? (
                               <select
                                 value={currentContract}
@@ -1067,33 +961,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                             ) : (
                               <span className="text-on-surface-muted">
                                 {currentContract === 'EFETIVO' ? 'Efetivo' : 'Contrato'}
-                              </span>
-                            )
-                          ) : (
-                            <span className="text-[11px] text-on-surface-subtle italic">
-                              Não aplicável
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3.5 whitespace-nowrap">
-                          {isColabProfile ? (
-                            !isDeactivated ? (
-                              <select
-                                value={currentLevel}
-                                disabled={savingIpaColabId === c.id}
-                                onChange={e => handleChangeIpaLevel(c, Number(e.target.value))}
-                                title="Definir fator multiplicador IPA (0,01 a 0,05)"
-                                className="px-2 py-1 text-xs font-mono tabular-nums font-bold bg-surface-container border border-line rounded-lg text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer disabled:opacity-50"
-                              >
-                                {IPA_LEVEL_OPTIONS.map(lvl => (
-                                  <option key={lvl} value={lvl}>
-                                    × {formatIpaLevel(lvl)}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <span className="font-mono tabular-nums text-on-surface-muted">
-                                × {formatIpaLevel(currentLevel)}
                               </span>
                             )
                           ) : (
@@ -2040,7 +1907,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                 </div>
               </div>
 
-              {editingColab.role !== 'ADMIN' && (
+              {editingColab.role === 'COLABORADOR' && (
                 <div className="p-3 bg-surface-container/60 border border-line-subtle rounded-xl space-y-2.5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
@@ -2127,73 +1994,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
                       </div>
                     </div>
                   )}
-                </div>
-              )}
-
-              {editingColab.role === 'COLABORADOR' && (
-                <div className="space-y-3">
-                  <div>
-                    <label className="block font-bold text-on-surface-muted mb-1">
-                      Nível IPA (Fator de Multiplicação)
-                    </label>
-                    <select
-                      value={editingColab.ipaLevel}
-                      onChange={e =>
-                        setEditingColab(prev => (prev ? { ...prev, ipaLevel: Number(e.target.value) } : null))
-                      }
-                      className="w-full px-3 py-2 bg-surface-container border border-line rounded-xl text-on-surface focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono font-bold"
-                    >
-                      {IPA_LEVEL_OPTIONS.map(lvl => (
-                        <option key={lvl} value={lvl}>
-                          × {formatIpaLevel(lvl)}
-                        </option>
-                      ))}
-                    </select>
-                    <p className="text-[11px] text-on-surface-subtle mt-1">
-                      Multiplica a pontuação IPA acumulada do colaborador (0,01 a 0,05).
-                    </p>
-                  </div>
-
-                  <div className="p-3 bg-surface-container/60 border border-line-subtle rounded-xl space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="block font-bold text-on-surface-muted">
-                        Ajuste / Recuperação IPA ({editingColab.ipaAdjustmentYear})
-                      </label>
-                      {editingColab.currentIpaTotal !== null && (
-                        <span className="text-[11px] font-mono font-bold text-primary">
-                          IPA atual: {editingColab.currentIpaTotal.toFixed(2).replace('.', ',')}
-                        </span>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={editingColab.ipaAdjustmentInput}
-                        onChange={e =>
-                          setEditingColab(prev =>
-                            prev ? { ...prev, ipaAdjustmentInput: e.target.value } : null
-                          )
-                        }
-                        placeholder="0,00"
-                        className="w-full px-3 py-2 bg-surface-card border border-line rounded-lg text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono font-bold"
-                      />
-                      <input
-                        type="text"
-                        value={editingColab.ipaAdjustmentNote}
-                        onChange={e =>
-                          setEditingColab(prev =>
-                            prev ? { ...prev, ipaAdjustmentNote: e.target.value } : null
-                          )
-                        }
-                        placeholder="Motivo (ex: Recuperação IPA)"
-                        className="w-full px-3 py-2 bg-surface-card border border-line rounded-lg text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
-                      />
-                    </div>
-                    <p className="text-[11px] text-on-surface-subtle">
-                      Soma ou subtrai diretamente à pontuação IPA anual (independente de escalas apagadas).
-                    </p>
-                  </div>
                 </div>
               )}
 

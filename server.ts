@@ -19,7 +19,7 @@ import {
   TaskQueueFullError,
   TaskAbortedError,
 } from './server/taskLimiter.ts';
-import type { Collaborator, CollaboratorAnnualScore, Role } from './src/types/index.ts';
+import type { Collaborator, Role } from './src/types/index.ts';
 import {
   parseGestorDataREventPayload,
   verifyTimingSafeSecret,
@@ -100,6 +100,13 @@ function authenticateToken(req: AuthenticatedRequest, res: Response, next: NextF
   }
 
   req.user = freshUser;
+  if (freshUser.role === 'COLABORADOR') {
+    storage
+      .autoMarkPrincipalTaskOnAccess(freshUser)
+      .catch(err => console.warn('[PrincipalAutoMark] Erro ao assinalar tarefa principal:', err))
+      .finally(() => next());
+    return;
+  }
   next();
 }
 
@@ -110,26 +117,6 @@ function requireRole(allowedRoles: Role[]) {
     }
     next();
   };
-}
-
-function sanitizeCollaboratorForViewer(colab: Collaborator, viewerRole?: Role): Collaborator {
-  if (viewerRole === 'ADMIN') return colab;
-  const { ipaLevel: _hiddenLevel, ...safeColab } = colab;
-  return safeColab;
-}
-
-function sanitizeAnnualScoreForViewer(
-  score: CollaboratorAnnualScore | null | undefined,
-  viewerRole?: Role
-): CollaboratorAnnualScore | null | undefined {
-  if (!score || viewerRole === 'ADMIN') return score;
-  const {
-    ipaLevel: _hiddenLevel,
-    rawTotalPoints: _hiddenRaw,
-    adjustmentPoints: _hiddenAdj,
-    ...safeScore
-  } = score;
-  return safeScore;
 }
 
 function limited(
@@ -192,7 +179,7 @@ app.use('/api', async (_req: Request, _res: Response, next: NextFunction) => {
 });
 
 // 1. Autenticação e Acessos
-app.post('/api/auth/login', (req: Request, res: Response) => {
+app.post('/api/auth/login', async (req: Request, res: Response) => {
   const { mecanographicNumber } = req.body;
   if (!mecanographicNumber || !mecanographicNumber.toString().trim()) {
     return res.status(400).json({ error: 'Número mecanográfico obrigatório.' });
@@ -215,6 +202,13 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
   }
 
   storage.registerSuccessfulLogin(colab.mecanographicNumber);
+  if (colab.role === 'COLABORADOR') {
+    try {
+      await storage.autoMarkPrincipalTaskOnAccess(colab);
+    } catch (err) {
+      console.warn('[PrincipalAutoMark] Erro no login:', err);
+    }
+  }
 
   const token = generateToken();
   const expiresAt = Date.now() + 24 * 60 * 60 * 1000; // 24 horas
@@ -222,12 +216,12 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
 
   return res.json({
     token,
-    user: sanitizeCollaboratorForViewer(colab, colab.role),
+    user: colab,
   });
 });
 
 // Acesso de demonstração rápida (autorizado pelo PRP para testes)
-app.post('/api/auth/quick-switch', (req: Request, res: Response) => {
+app.post('/api/auth/quick-switch', async (req: Request, res: Response) => {
   const { mecanographicNumber } = req.body;
   if (!mecanographicNumber) {
     return res.status(400).json({ error: 'Número mecanográfico obrigatório.' });
@@ -241,13 +235,21 @@ app.post('/api/auth/quick-switch', (req: Request, res: Response) => {
     return res.status(403).json({ error: 'Colaborador desativado.' });
   }
 
+  if (colab.role === 'COLABORADOR') {
+    try {
+      await storage.autoMarkPrincipalTaskOnAccess(colab);
+    } catch (err) {
+      console.warn('[PrincipalAutoMark] Erro no quick-switch:', err);
+    }
+  }
+
   const token = generateToken();
   const expiresAt = Date.now() + 12 * 60 * 60 * 1000;
   sessions.set(token, { collaborator: colab, expiresAt });
 
   return res.json({
     token,
-    user: sanitizeCollaboratorForViewer(colab, colab.role),
+    user: colab,
   });
 });
 
@@ -261,14 +263,14 @@ app.post('/api/auth/logout', authenticateToken, (req: AuthenticatedRequest, res:
 });
 
 app.get('/api/auth/me', authenticateToken, (req: AuthenticatedRequest, res: Response) => {
-  return res.json({ user: sanitizeCollaboratorForViewer(req.user!, req.user!.role) });
+  return res.json({ user: req.user! });
 });
 
 // 2. Colaboradores (Gestão restrita a Administrador)
 app.get('/api/collaborators', authenticateToken, limited((req, res) => {
   // Administradores podem ver todos (inclusive inativos); colaboradores regulares veem os ativos
   const isAdmin = req.user?.role === 'ADMIN';
-  const list = storage.getCollaborators(isAdmin).map(c => sanitizeCollaboratorForViewer(c, req.user?.role));
+  const list = storage.getCollaborators(isAdmin);
   return res.json(list);
 }, { label: 'collaborators:list' }));
 
@@ -277,7 +279,6 @@ app.post('/api/collaborators', authenticateToken, requireRole(['ADMIN']), limite
     mecanographicNumber,
     name,
     role,
-    ipaLevel,
     contractType,
     vacationShift,
     restCycleWeek1Index,
@@ -288,7 +289,6 @@ app.post('/api/collaborators', authenticateToken, requireRole(['ADMIN']), limite
     name,
     role || 'COLABORADOR',
     req.user!,
-    ipaLevel,
     { contractType, vacationShift, restCycleWeek1Index, vacationDaysEntitlement }
   );
   if (!result.success) {
@@ -303,7 +303,6 @@ app.patch('/api/collaborators/:id', authenticateToken, requireRole(['ADMIN']), l
     name,
     role,
     status,
-    ipaLevel,
     contractType,
     vacationShift,
     restCycleWeek1Index,
@@ -316,7 +315,6 @@ app.patch('/api/collaborators/:id', authenticateToken, requireRole(['ADMIN']), l
       name,
       role,
       status,
-      ipaLevel,
       contractType,
       vacationShift,
       restCycleWeek1Index,
@@ -329,52 +327,6 @@ app.patch('/api/collaborators/:id', authenticateToken, requireRole(['ADMIN']), l
   }
   return res.json(result.collaborator);
 }, { label: 'collaborators:update' }));
-
-app.patch('/api/collaborators/:id/ipa-level', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
-  const { ipaLevel } = req.body;
-  const result = await storage.updateCollaboratorIpaLevel(req.params.id, ipaLevel, req.user!);
-  if (!result.success) {
-    return res.status(400).json({ error: result.error });
-  }
-  return res.json({ success: true, collaborator: result.collaborator });
-}, { label: 'collaborators:ipa-level' }));
-
-app.get('/api/collaborators/:id/ipa-adjustment', authenticateToken, requireRole(['ADMIN']), limited((req, res) => {
-  const colab = storage.getCollaborators(true).find(c => c.id === req.params.id);
-  if (!colab) {
-    return res.status(404).json({ error: 'Colaborador não encontrado.' });
-  }
-  const year =
-    typeof req.query.year === 'string' && /^\d{4}$/.test(req.query.year)
-      ? req.query.year
-      : String(new Date().getFullYear());
-  const adjustment = storage.getIpaManualAdjustment(colab.mecanographicNumber, year) || null;
-  const currentScore = storage.getCollaboratorAnnualScore(colab.mecanographicNumber, year);
-  return res.json({ year, adjustment, currentScore });
-}, { label: 'collaborators:ipa-adjustment:get' }));
-
-app.patch('/api/collaborators/:id/ipa-adjustment', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
-  const { year, pointsDelta, note } = req.body;
-  const targetYear =
-    typeof year === 'string' && /^\d{4}$/.test(year)
-      ? year
-      : String(new Date().getFullYear());
-  const result = await storage.setCollaboratorIpaAdjustment(
-    req.params.id,
-    targetYear,
-    Number(pointsDelta ?? 0),
-    typeof note === 'string' ? note : undefined,
-    req.user!
-  );
-  if (!result.success) {
-    return res.status(400).json({ error: result.error });
-  }
-  const colab = storage.getCollaborators(true).find(c => c.id === req.params.id);
-  const currentScore = colab
-    ? storage.getCollaboratorAnnualScore(colab.mecanographicNumber, targetYear)
-    : null;
-  return res.json({ success: true, adjustment: result.adjustment, currentScore });
-}, { label: 'collaborators:ipa-adjustment:set' }));
 
 app.patch('/api/collaborators/:id/deactivate', authenticateToken, requireRole(['ADMIN']), limited((req, res) => {
   const result = storage.deactivateCollaborator(req.params.id, req.user!);
@@ -445,12 +397,7 @@ app.get('/api/tasks', authenticateToken, limited(async (req, res) => {
     mecanographicNumber: canViewAll && !collaboratorNumber ? undefined : targetNumber,
   });
 
-  // Colaboradores não podem ver a informação de pontos IPA nas tarefas adicionais
-  const visibleTasks = canViewAll
-    ? tasks
-    : tasks.map(({ ipaPoints: _hiddenIpa, ...rest }) => rest);
-
-  return res.json(visibleTasks);
+  return res.json(tasks);
 }, { label: 'tasks:list' }));
 
 app.get('/api/tasks/performance', authenticateToken, limited(async (req, res) => {
@@ -471,22 +418,12 @@ app.get('/api/tasks/performance', authenticateToken, limited(async (req, res) =>
     : user.mecanographicNumber;
 
   const perf = storage.getTaskPerformance(effectiveDate, targetNumber);
-  if (user.role !== 'ADMIN') {
-    return res.json({
-      ...perf,
-      annualScore: sanitizeAnnualScoreForViewer(perf.annualScore, user.role) ?? null,
-      workingCollaboratorsDaily: perf.workingCollaboratorsDaily?.map(item => ({
-        ...item,
-        annualScore: sanitizeAnnualScoreForViewer(item.annualScore, user.role)!,
-      })),
-    });
-  }
   return res.json(perf);
 }, { label: 'tasks:performance' }));
 
 app.post('/api/tasks/additional', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited(async (req, res) => {
-  const { collaboratorNumber, date, description, time, ipaPoints } = req.body;
-  const result = await storage.addAdditionalTask(collaboratorNumber, date, description, time, req.user!, ipaPoints);
+  const { collaboratorNumber, date, description, time } = req.body;
+  const result = await storage.addAdditionalTask(collaboratorNumber, date, description, time, req.user!);
   if (!result.success) {
     return res.status(400).json({ error: result.error });
   }
@@ -503,17 +440,12 @@ app.patch('/api/tasks/:id/status', authenticateToken, limited(async (req, res) =
   if (!result.success) {
     return res.status(403).json({ error: result.error });
   }
-  const canSeeIpa = req.user!.role === 'ADMIN' || req.user!.role === 'ADMIN_2';
-  if (!canSeeIpa && result.task) {
-    const { ipaPoints: _hiddenIpa, ...safeTask } = result.task;
-    return res.json(safeTask);
-  }
   return res.json(result.task);
 }, { label: 'tasks:update-status' }));
 
 app.patch('/api/tasks/:id', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited(async (req, res) => {
-  const { description, time, ipaPoints } = req.body;
-  const result = await storage.updateTaskDetails(req.params.id, { description, time, ipaPoints }, req.user!);
+  const { description, time } = req.body;
+  const result = await storage.updateTaskDetails(req.params.id, { description, time }, req.user!);
   if (!result.success) {
     return res.status(400).json({ error: result.error });
   }
@@ -675,15 +607,6 @@ app.get('/api/reports/daily', authenticateToken, requireRole(['ADMIN', 'ADMIN_2'
     period,
     reportScope,
   });
-  if (req.user?.role !== 'ADMIN' && summary.collaboratorTasks) {
-    return res.json({
-      ...summary,
-      collaboratorTasks: summary.collaboratorTasks.map(item => ({
-        ...item,
-        annualScore: sanitizeAnnualScoreForViewer(item.annualScore, req.user?.role) ?? undefined,
-      })),
-    });
-  }
   return res.json(summary);
 }, { timeoutMs: 45_000, label: 'reports:daily' }));
 
@@ -779,11 +702,6 @@ app.post('/api/database/sync', authenticateToken, requireRole(['ADMIN']), limite
   const result = await storage.forceDatabaseSync();
   return res.json(result);
 }, { timeoutMs: HEAVY_TASK_TIMEOUT_MS, label: 'database:sync' }));
-
-app.post('/api/ipa/recover-from-history', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
-  const result = await storage.recoverIpaFromDetailedHistory(req.user!);
-  return res.json(result);
-}, { timeoutMs: HEAVY_TASK_TIMEOUT_MS, label: 'ipa:recover-from-history' }));
 
 // 11. PDE (Pedidos de Qualidade de Artigos)
 app.get('/api/pdes', authenticateToken, limited((req, res) => {

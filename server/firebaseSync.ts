@@ -29,8 +29,7 @@ import type {
   ImportRecord,
   DailySalesEntry,
   SalesPopupAck,
-  IpaDaySnapshot,
-  IpaManualAdjustment,
+  IpDayRecord,
   VacationPeriod,
   VacationPopupAck,
   ChfVacationRecord,
@@ -400,8 +399,7 @@ export async function syncAllToFirestore(
     imports?: ImportRecord[];
     salesEntries?: DailySalesEntry[];
     salesPopupAcks?: SalesPopupAck[];
-    ipaDaySnapshots?: IpaDaySnapshot[];
-    ipaAdjustments?: IpaManualAdjustment[];
+    ipDayRecords?: IpDayRecord[];
     vacationPeriods?: VacationPeriod[];
     vacationPopupAcks?: VacationPopupAck[];
     chfVacationRecords?: ChfVacationRecord[];
@@ -416,8 +414,7 @@ export async function syncAllToFirestore(
     const statisticsDocs: Array<{ id: string } & Record<string, any>> = [
       ...(data.salesEntries || []).map(e => ({ ...e, docType: 'SALES_ENTRY' })),
       ...(data.salesPopupAcks || []).map(a => ({ ...a, docType: 'SALES_POPUP_ACK' })),
-      ...(data.ipaDaySnapshots || []).map(s => ({ ...s, docType: 'IPA_DAY_SNAPSHOT' })),
-      ...(data.ipaAdjustments || []).map(a => ({ ...a, docType: 'IPA_ADJUSTMENT' })),
+      ...(data.ipDayRecords || []).map(s => ({ ...s, docType: 'IP_DAY_RECORD' })),
       ...(data.vacationPeriods || []).map(v => ({ ...v, docType: 'VACATION_PERIOD' })),
       ...(data.vacationPopupAcks || []).map(a => ({ ...a, docType: 'VACATION_POPUP_ACK' })),
       ...(data.chfVacationRecords || []).map(r => ({ ...r, docType: 'CHF_VACATION_RECORD' })),
@@ -556,8 +553,8 @@ export async function loadAllFromFirestore(): Promise<{
   audits?: AuditLog[];
   salesEntries?: DailySalesEntry[];
   salesPopupAcks?: SalesPopupAck[];
-  ipaDaySnapshots?: IpaDaySnapshot[];
-  ipaAdjustments?: IpaManualAdjustment[];
+  ipDayRecords?: IpDayRecord[];
+  legacyIpaStatisticIds?: string[];
   vacationPeriods?: VacationPeriod[];
   vacationPopupAcks?: VacationPopupAck[];
   chfVacationRecords?: ChfVacationRecord[];
@@ -664,39 +661,81 @@ export async function loadAllFromFirestore(): Promise<{
 
     const salesEntries: DailySalesEntry[] = [];
     const salesPopupAcks: SalesPopupAck[] = [];
-    const ipaDaySnapshots: IpaDaySnapshot[] = [];
-    const ipaAdjustments: IpaManualAdjustment[] = [];
+    const ipDayRecords: IpDayRecord[] = [];
+    const legacyIpaStatisticIds: string[] = [];
     const vacationPeriods: VacationPeriod[] = [];
     const vacationPopupAcks: VacationPopupAck[] = [];
     const chfVacationRecords: ChfVacationRecord[] = [];
     statisticsSnap.forEach(d => {
       const data = d.data() as any;
-      if (!data || !data.id) return;
-      if (data.docType === 'SALES_ENTRY' || String(data.id).startsWith('sales-day-')) {
+      if (!data) return;
+      const docId = String(data.id || d.id || '');
+      if (!docId) return;
+      if (data.docType === 'SALES_ENTRY' || docId.startsWith('sales-day-')) {
         if (typeof data.date === 'string' && typeof data.amount === 'number') {
           salesEntries.push(data as DailySalesEntry);
         }
-      } else if (data.docType === 'SALES_POPUP_ACK' || String(data.id).startsWith('sales-ack-')) {
+      } else if (data.docType === 'SALES_POPUP_ACK' || docId.startsWith('sales-ack-')) {
         if (typeof data.mecanographicNumber === 'string') {
           salesPopupAcks.push(data as SalesPopupAck);
         }
-      } else if (data.docType === 'IPA_DAY_SNAPSHOT' || String(data.id).startsWith('ipa-day-')) {
+      } else if (data.docType === 'IP_DAY_RECORD' || docId.startsWith('ip-day-')) {
         if (
           typeof data.mecanographicNumber === 'string' &&
           typeof data.date === 'string' &&
           Array.isArray(data.tasks)
         ) {
-          ipaDaySnapshots.push(data as IpaDaySnapshot);
+          ipDayRecords.push({
+            id: `ip-day-${data.mecanographicNumber}-${data.date}`,
+            docType: 'IP_DAY_RECORD',
+            mecanographicNumber: data.mecanographicNumber,
+            date: data.date,
+            tasks: data.tasks.map((t: any) => ({
+              taskId: t.taskId,
+              description: t.description,
+              type: t.type,
+              source: t.source,
+              status: t.status,
+              ...(t.autoNotDoneAfterDeadline ? { autoNotDoneAfterDeadline: true } : {}),
+              ...(t.answeredAt ? { answeredAt: t.answeredAt } : {}),
+              ...(t.updatedAt ? { updatedAt: t.updatedAt } : {}),
+            })),
+            updatedAt: data.updatedAt || new Date().toISOString(),
+          });
         }
-      } else if (data.docType === 'IPA_ADJUSTMENT' || String(data.id).startsWith('ipa-adj-')) {
+      } else if (
+        data.docType === 'IPA_DAY_SNAPSHOT' ||
+        docId.startsWith('ipa-day-') ||
+        data.docType === 'IPA_ADJUSTMENT' ||
+        docId.startsWith('ipa-adj-')
+      ) {
+        // Marcar documentos legados do antigo sistema IPA para remoção definitiva do Firestore,
+        // preservando apenas o histórico bruto de tarefas para o recálculo no novo sistema IP.
+        legacyIpaStatisticIds.push(d.id);
         if (
+          (data.docType === 'IPA_DAY_SNAPSHOT' || docId.startsWith('ipa-day-')) &&
           typeof data.mecanographicNumber === 'string' &&
-          typeof data.year === 'string' &&
-          typeof data.pointsDelta === 'number'
+          typeof data.date === 'string' &&
+          Array.isArray(data.tasks)
         ) {
-          ipaAdjustments.push(data as IpaManualAdjustment);
+          ipDayRecords.push({
+            id: `ip-day-${data.mecanographicNumber}-${data.date}`,
+            docType: 'IP_DAY_RECORD',
+            mecanographicNumber: data.mecanographicNumber,
+            date: data.date,
+            tasks: data.tasks.map((t: any) => ({
+              taskId: t.taskId,
+              description: t.description,
+              type: t.type,
+              source: t.source,
+              status: t.status,
+              ...(t.answeredAt ? { answeredAt: t.answeredAt } : {}),
+              ...(t.updatedAt ? { updatedAt: t.updatedAt } : {}),
+            })),
+            updatedAt: data.updatedAt || new Date().toISOString(),
+          });
         }
-      } else if (data.docType === 'VACATION_PERIOD' || String(data.id).startsWith('vac-period-')) {
+      } else if (data.docType === 'VACATION_PERIOD' || docId.startsWith('vac-period-')) {
         if (
           typeof data.mecanographicNumber === 'string' &&
           typeof data.startDate === 'string' &&
@@ -704,11 +743,11 @@ export async function loadAllFromFirestore(): Promise<{
         ) {
           vacationPeriods.push(data as VacationPeriod);
         }
-      } else if (data.docType === 'VACATION_POPUP_ACK' || String(data.id).startsWith('vac-ack-')) {
+      } else if (data.docType === 'VACATION_POPUP_ACK' || docId.startsWith('vac-ack-')) {
         if (typeof data.mecanographicNumber === 'string' && typeof data.lastSeenDate === 'string') {
           vacationPopupAcks.push(data as VacationPopupAck);
         }
-      } else if (data.docType === 'CHF_VACATION_RECORD' || String(data.id).startsWith('chf-vac-')) {
+      } else if (data.docType === 'CHF_VACATION_RECORD' || docId.startsWith('chf-vac-')) {
         if (typeof data.memberId === 'string' && Array.isArray(data.vacationDates)) {
           chfVacationRecords.push(data as ChfVacationRecord);
         }
@@ -716,7 +755,7 @@ export async function loadAllFromFirestore(): Promise<{
     });
 
     console.log(
-      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos, ${salesEntries.length} vendas diárias, ${ipaDaySnapshots.length} registos IPA, ${vacationPeriods.length} períodos de férias, ${chfVacationRecords.length} registos férias CHF.`
+      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos, ${salesEntries.length} vendas diárias, ${ipDayRecords.length} registos IP, ${vacationPeriods.length} períodos de férias, ${chfVacationRecords.length} registos férias CHF.`
     );
 
     return {
@@ -730,8 +769,8 @@ export async function loadAllFromFirestore(): Promise<{
       imports,
       salesEntries,
       salesPopupAcks,
-      ipaDaySnapshots,
-      ipaAdjustments,
+      ipDayRecords,
+      legacyIpaStatisticIds,
       vacationPeriods,
       vacationPopupAcks,
       chfVacationRecords,

@@ -11,11 +11,10 @@ export interface Collaborator {
   name: string;
   role: Role;
   status: CollaboratorStatus;
-  contractType?: ContractType; // Efetivo ou Contrato
+  contractType?: ContractType; // Efetivo ou Contrato (aplicável apenas a COLABORADOR)
   vacationShift?: VacationShift; // Turno para mapa de férias (Manhã / Tarde)
   restCycleWeek1Index?: number; // Índice 0..5 na semana 04/01/2027 a 10/01/2027
   vacationDaysEntitlement?: number; // Direito anual de dias de férias (defeito: 22, ajustável ex: +2 extra = 24)
-  ipaLevel?: number; // Nível de multiplicação IPA (0.01 a 0.05), aplicável apenas a COLABORADOR
   pin?: string; // Armazenado no servidor (hash ou PIN individual)
   createdAt: string;
   updatedAt: string;
@@ -35,12 +34,6 @@ export interface TaskHistoryEntry {
   answeredBy: string;
 }
 
-export interface TaskIpaPoints {
-  pending: number; // POR_ASSINALAR (-1.0 a 1.0, passo 0.1)
-  done: number; // FEITA (-1.0 a 1.0, passo 0.1)
-  notDone: number; // NAO_FEITA (-1.0 a 1.0, passo 0.1)
-}
-
 export interface DailyTask {
   id: string;
   collaboratorId: string;
@@ -51,9 +44,9 @@ export interface DailyTask {
   type: TaskType;
   source: TaskSource;
   time?: string; // Horário facultativo da fonte (ex: "07:50", "12:00")
-  ipaPoints?: TaskIpaPoints; // Pontos IPA atribuídos pelo administrador (-1 a 1, passo 0.1)
   importId?: string;
   status: TaskStatus;
+  autoNotDoneAfterDeadline?: boolean; // true quando passou automaticamente de POR_ASSINALAR a NAO_FEITA após as 02:00
   observation?: string;
   answeredAt?: string;
   answeredBy?: string;
@@ -199,69 +192,48 @@ export interface WeeklyTaskCompletion {
   completionRate: number;
 }
 
-export interface CollaboratorAnnualScore {
-  year: string;
-  eligible: boolean;
-  taskTotalCount: number;
-  taskCompletedCount: number;
-  taskNotDoneCount: number;
-  taskPendingCount: number;
-  taskCompletionRate: number;
-  taskCompletedPoints: number;
-  taskNotDonePoints: number;
-  taskPendingPoints: number;
-  daily100Count: number;
-  daily100Points: number;
-  weeklyOver95Count: number;
-  weeklyOver95Points: number;
-  tasksNetPoints: number;
-  stockAddedCount: number;
-  stockAddedPoints: number;
-  stockTreatedCount: number;
-  stockTreatedPoints: number;
-  stockNotConsideredCount?: number;
-  stockNotConsideredPoints?: number;
-  stockNetPoints: number;
-  pdeAddedCount: number;
-  pdeAddedPoints: number;
-  pdeResolvedCount: number;
-  pdeResolvedPoints: number;
-  pdeNetPoints: number;
-  ipaLevel?: number;
-  rawTotalPoints?: number;
-  adjustmentPoints?: number;
-  totalPoints: number;
+export interface IpDayBreakdown {
+  principalPoints: number | null;
+  secondaryPoints: number | null;
+  additionalPoints: number | null;
+  tasksAverage: number;
+  unmarkedAfter2amCount: number;
+  manualNotDoneCount: number;
+  pdeBonus: number;
+  stockBonus: number;
 }
 
-export interface IpaTaskSnapshot {
+export interface CollaboratorIpScore {
+  year: string;
+  month: string; // YYYY-MM
+  date: string; // YYYY-MM-DD
+  eligible: boolean;
+  ipDia: number | null; // null quando sem tarefas nesse dia ou data futura
+  ipMes: number;
+  ipAno: number;
+  monthWorkdaysCount: number;
+  yearMonthsCount: number;
+  dayBreakdown?: IpDayBreakdown;
+}
+
+export interface IpTaskRecord {
   taskId: string;
   description: string;
   type: TaskType;
   source: TaskSource;
   status: TaskStatus;
-  ipaPoints?: TaskIpaPoints;
+  autoNotDoneAfterDeadline?: boolean;
   answeredAt?: string;
   updatedAt?: string;
 }
 
-export interface IpaDaySnapshot {
-  id: string; // ipa-day-{mecanographicNumber}-{date}
-  docType?: 'IPA_DAY_SNAPSHOT';
+export interface IpDayRecord {
+  id: string; // ip-day-{mecanographicNumber}-{date}
+  docType?: 'IP_DAY_RECORD';
   mecanographicNumber: string;
   date: string; // YYYY-MM-DD
-  tasks: IpaTaskSnapshot[];
+  tasks: IpTaskRecord[];
   updatedAt: string;
-}
-
-export interface IpaManualAdjustment {
-  id: string; // ipa-adj-{mecanographicNumber}-{year}
-  docType?: 'IPA_ADJUSTMENT';
-  mecanographicNumber: string;
-  year: string; // YYYY
-  pointsDelta: number; // Ajuste direto na pontuação IPA final
-  note?: string;
-  updatedAt: string;
-  updatedByName?: string;
 }
 
 export interface WorkingCollaboratorDailyProgress {
@@ -273,7 +245,7 @@ export interface WorkingCollaboratorDailyProgress {
   notDoneTasks: number;
   pendingTasks: number;
   completionRate: number;
-  annualScore: CollaboratorAnnualScore;
+  ipScore: CollaboratorIpScore;
 }
 
 export interface TaskPerformanceResponse {
@@ -282,7 +254,7 @@ export interface TaskPerformanceResponse {
   role?: Role;
   currentWeek: WeeklyTaskCompletion;
   selectedWeek: WeeklyTaskCompletion;
-  annualScore: CollaboratorAnnualScore | null;
+  ipScore: CollaboratorIpScore | null;
   workingCollaboratorsDaily?: WorkingCollaboratorDailyProgress[];
 }
 
@@ -299,7 +271,7 @@ export interface CollaboratorTaskSummary {
   weeklyCompletedTasks?: number;
   weeklyTotalTasks?: number;
   weeklyLabel?: string;
-  annualScore?: CollaboratorAnnualScore;
+  ipScore?: CollaboratorIpScore;
 }
 
 export type ReportScope = 'STOCKS' | 'PDE' | 'TAREFAS' | 'TODOS';

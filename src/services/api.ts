@@ -19,7 +19,6 @@ import {
   ReportPeriod,
   InAppNotification,
   TaskPerformanceResponse,
-  TaskIpaPoints,
   DailySalesEntry,
   SalesDashboardSummary,
   SalesPopupResponse,
@@ -214,7 +213,6 @@ export const api = {
     mecanographicNumber: string,
     name: string,
     role: Role,
-    ipaLevel?: number,
     options?: {
       contractType?: ContractType;
       vacationShift?: VacationShift;
@@ -228,7 +226,6 @@ export const api = {
         mecanographicNumber,
         name,
         role,
-        ipaLevel,
         ...options,
       }),
     });
@@ -241,7 +238,6 @@ export const api = {
       name: string;
       role: Role;
       status: 'ATIVO' | 'DESATIVADO';
-      ipaLevel?: number;
       contractType?: ContractType;
       vacationShift?: VacationShift;
       restCycleWeek1Index?: number;
@@ -249,36 +245,6 @@ export const api = {
     }
   ) {
     return this.request<Collaborator>(`/api/collaborators/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    });
-  },
-
-  async updateCollaboratorIpaLevel(id: string, ipaLevel: number) {
-    return this.request<{ success: boolean; collaborator: Collaborator }>(`/api/collaborators/${id}/ipa-level`, {
-      method: 'PATCH',
-      body: JSON.stringify({ ipaLevel }),
-    });
-  },
-
-  async getCollaboratorIpaAdjustment(id: string, year?: string) {
-    const query = year ? `?year=${encodeURIComponent(year)}` : '';
-    return this.request<{
-      year: string;
-      adjustment: { pointsDelta: number; note?: string } | null;
-      currentScore: { totalPoints: number; rawTotalPoints?: number; adjustmentPoints?: number };
-    }>(`/api/collaborators/${id}/ipa-adjustment${query}`);
-  },
-
-  async setCollaboratorIpaAdjustment(
-    id: string,
-    payload: { year: string; pointsDelta: number; note?: string }
-  ) {
-    return this.request<{
-      success: boolean;
-      adjustment: { pointsDelta: number; note?: string } | null;
-      currentScore: { totalPoints: number; rawTotalPoints?: number; adjustmentPoints?: number } | null;
-    }>(`/api/collaborators/${id}/ipa-adjustment`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     });
@@ -317,12 +283,11 @@ export const api = {
     collaboratorNumber: string,
     date: string,
     description: string,
-    time?: string,
-    ipaPoints?: TaskIpaPoints
+    time?: string
   ) {
     return this.request<DailyTask>('/api/tasks/additional', {
       method: 'POST',
-      body: JSON.stringify({ collaboratorNumber, date, description, time, ipaPoints }),
+      body: JSON.stringify({ collaboratorNumber, date, description, time }),
     });
   },
 
@@ -333,10 +298,10 @@ export const api = {
     });
   },
 
-  async updateTaskDetails(taskId: string, description: string, time?: string, ipaPoints?: TaskIpaPoints) {
+  async updateTaskDetails(taskId: string, description: string, time?: string) {
     return this.request<DailyTask>(`/api/tasks/${taskId}`, {
       method: 'PATCH',
-      body: JSON.stringify({ description, time, ipaPoints }),
+      body: JSON.stringify({ description, time }),
     });
   },
 
@@ -587,27 +552,6 @@ export const api = {
     });
   },
 
-  async recoverIpaFromHistory(): Promise<{
-    success: boolean;
-    year: string;
-    auditsScanned: number;
-    firestoreAuditsLoaded: number;
-    auditTaskEventsFound: number;
-    recoveredTasksCount: number;
-    updatedSnapshotsCount: number;
-    affectedCollaborators: Array<{
-      mecanographicNumber: string;
-      name: string;
-      previousPoints: number;
-      newPoints: number;
-      deltaPoints: number;
-    }>;
-  }> {
-    return this.request('/api/ipa/recover-from-history', {
-      method: 'POST',
-      timeoutMs: HEAVY_TIMEOUT_MS,
-    });
-  },
 
   // ---------------- PDE (Pedidos de Qualidade) ----------------
   async getPdes(

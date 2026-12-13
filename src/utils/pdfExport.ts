@@ -468,10 +468,13 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
       const reportYear = report.reportDate.slice(0, 4);
       const periodHeaderSuffix =
         period === 'SEMANA' ? 'Semana' : period === 'MES' ? 'Mês' : period === 'ANO' ? 'Ano' : 'Dia';
+      const fmtIpPdf = (val: number | null | undefined) => {
+        if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+        const n = Object.is(val, -0) ? 0 : val;
+        return n.toFixed(2).replace('.', ',');
+      };
       const colabRows = report.collaboratorTasks.map(c => {
-        const eligible = c.annualScore?.eligible;
-        const rawTotal = c.annualScore?.totalPoints ?? 0;
-        const formattedIpa = (Object.is(rawTotal, -0) ? 0 : rawTotal).toFixed(2).replace('.', ',');
+        const eligible = c.ipScore?.eligible;
         return [
           c.mecanographicNumber,
           c.name,
@@ -480,28 +483,32 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
           `${c.notDoneTasks}`,
           `${c.pendingTasks}`,
           `${c.completionRate}%`,
-          eligible ? formattedIpa : 'Isento',
+          eligible ? fmtIpPdf(c.ipScore?.ipDia) : 'Isento',
+          eligible ? fmtIpPdf(c.ipScore?.ipMes) : 'Isento',
+          eligible ? fmtIpPdf(c.ipScore?.ipAno) : 'Isento',
         ];
       });
 
-      // 16+48+18+20+20+20+24+20 = 186mm (largura útil exata A4 com margens 12mm)
+      // 15+41+14+15+15+15+20+17+17+17 = 186mm (largura útil exata A4 com margens 12mm)
       autoTable(doc, {
         startY: currentY,
         head: [[
           'Nº Mec.',
           'Colaborador',
-          'Total Tarefas',
-          'Concluídas',
+          'Total',
+          'Feitas',
           'Não Feitas',
-          'Por Assinalar',
-          `Taxa Cumpr. (${periodHeaderSuffix})`,
-          `IPA (${reportYear})`,
+          'Por Assin.',
+          `Cumpr. (${periodHeaderSuffix})`,
+          'IP Dia',
+          'IP Mês',
+          `IP Ano (${reportYear})`,
         ]],
         body: colabRows,
         theme: 'grid',
         styles: {
-          fontSize: 7,
-          cellPadding: 1.5,
+          fontSize: 6.8,
+          cellPadding: 1.4,
           textColor: [30, 58, 31],
           lineColor: [212, 231, 212],
         },
@@ -511,14 +518,16 @@ export function exportDailyReportPdf(report: DailyReportSummary) {
           fontStyle: 'bold',
         },
         columnStyles: {
-          0: { cellWidth: 16 },
-          1: { cellWidth: 48 },
-          2: { cellWidth: 18, halign: 'center' },
-          3: { cellWidth: 20, halign: 'center' },
-          4: { cellWidth: 20, halign: 'center' },
-          5: { cellWidth: 20, halign: 'center' },
-          6: { cellWidth: 24, halign: 'center' },
-          7: { cellWidth: 20, halign: 'right', fontStyle: 'bold' },
+          0: { cellWidth: 15 },
+          1: { cellWidth: 41 },
+          2: { cellWidth: 14, halign: 'center' },
+          3: { cellWidth: 15, halign: 'center' },
+          4: { cellWidth: 15, halign: 'center' },
+          5: { cellWidth: 15, halign: 'center' },
+          6: { cellWidth: 20, halign: 'center' },
+          7: { cellWidth: 17, halign: 'right', fontStyle: 'bold' },
+          8: { cellWidth: 17, halign: 'right', fontStyle: 'bold' },
+          9: { cellWidth: 17, halign: 'right', fontStyle: 'bold' },
         },
         margin: { left: margin, right: margin },
       });

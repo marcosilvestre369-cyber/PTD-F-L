@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Collaborator, DailyTask, MealSchedule, TaskStatus, ShiftStatusInfo, TaskPerformanceResponse } from '../types/index.ts';
+import { Collaborator, DailyTask, MealSchedule, TaskStatus, ShiftStatusInfo, TaskPerformanceResponse, CollaboratorIpScore } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { formatDatePt, isTaskStatusLockedForCollaborator } from '../utils/date.ts';
 import {
@@ -31,31 +31,37 @@ interface TasksViewProps {
   selectedDate: string;
 }
 
-const IPA_POINT_OPTIONS: number[] = Array.from(
-  { length: 21 },
-  (_, i) => Math.round((-1 + i * 0.1) * 10) / 10
-);
-
-function formatIpaOption(val: number): string {
+function formatIpValue(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
   const normalized = Object.is(val, -0) ? 0 : val;
-  const formatted = normalized.toFixed(1).replace('.', ',');
-  return normalized > 0 ? `+${formatted}` : formatted;
+  return normalized.toFixed(2).replace('.', ',');
 }
 
-function formatIpaNumber(val: number): string {
-  const normalized = Object.is(val, -0) ? 0 : val;
-  return normalized.toFixed(1).replace('.', ',');
-}
-
-function formatIpaTotal(val: number, showPlus = false): string {
-  const normalized = Object.is(val, -0) ? 0 : val;
-  const formatted = normalized.toFixed(2).replace('.', ',');
-  return showPlus && normalized > 0 ? `+${formatted}` : formatted;
-}
-
-function formatIpaLevelLabel(level?: number): string {
-  const val = typeof level === 'number' && Number.isFinite(level) ? level : 0.01;
-  return val.toFixed(2).replace('.', ',');
+function buildIpScoreTooltip(score: CollaboratorIpScore): string {
+  const parts: string[] = [
+    `IP Dia (${score.date}): ${formatIpValue(score.ipDia)}`,
+    `IP Mês (${score.month}): ${formatIpValue(score.ipMes)} (${score.monthWorkdaysCount} ${score.monthWorkdaysCount === 1 ? 'dia' : 'dias'})`,
+    `IP Ano (${score.year}): ${formatIpValue(score.ipAno)} (${score.yearMonthsCount} ${score.yearMonthsCount === 1 ? 'mês' : 'meses'})`,
+  ];
+  const bd = score.dayBreakdown;
+  if (bd) {
+    const details: string[] = [];
+    if (bd.principalPoints !== null) details.push(`Principal: ${formatIpValue(bd.principalPoints)}`);
+    if (bd.secondaryPoints !== null) details.push(`Secundárias: ${formatIpValue(bd.secondaryPoints)}`);
+    if (bd.additionalPoints !== null) details.push(`Adicionais: ${formatIpValue(bd.additionalPoints)}`);
+    if (bd.unmarkedAfter2amCount > 0) {
+      details.push(`Por assinalar após 02:00 (${bd.unmarkedAfter2amCount}): -${formatIpValue(bd.unmarkedAfter2amCount * 0.5)}`);
+    }
+    if (bd.manualNotDoneCount > 0) {
+      details.push(`Não feitas (${bd.manualNotDoneCount}): -${formatIpValue(bd.manualNotDoneCount * 0.1)}`);
+    }
+    if (bd.pdeBonus > 0) details.push(`Bónus PDE: +${formatIpValue(bd.pdeBonus)}`);
+    if (bd.stockBonus > 0) details.push(`Bónus Stocks: +${formatIpValue(bd.stockBonus)}`);
+    if (details.length > 0) {
+      parts.push(details.join(' · '));
+    }
+  }
+  return parts.join('\n');
 }
 
 function isAutoManagedGestorDataRTask(description: string): boolean {
@@ -103,9 +109,6 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
   const [addColabNumber, setAddColabNumber] = useState('');
   const [addDescription, setAddDescription] = useState('');
   const [addTime, setAddTime] = useState('');
-  const [addIpaPending, setAddIpaPending] = useState<number>(-0.3);
-  const [addIpaDone, setAddIpaDone] = useState<number>(0.3);
-  const [addIpaNotDone, setAddIpaNotDone] = useState<number>(-0.2);
   const [addLoading, setAddLoading] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
 
@@ -121,10 +124,6 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
   const [editingTask, setEditingTask] = useState<DailyTask | null>(null);
   const [editDescription, setEditDescription] = useState('');
   const [editTime, setEditTime] = useState('');
-  const [editUseCustomIpa, setEditUseCustomIpa] = useState(false);
-  const [editIpaPending, setEditIpaPending] = useState<number>(-0.3);
-  const [editIpaDone, setEditIpaDone] = useState<number>(0.3);
-  const [editIpaNotDone, setEditIpaNotDone] = useState<number>(-0.2);
   const [editLoading, setEditLoading] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -222,6 +221,15 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
   }, [isAdmin, selectedDate]);
 
   const handleStatusClick = async (task: DailyTask, newStatus: TaskStatus) => {
+    if (!canViewAll && task.type === 'PRINCIPAL') {
+      setSaveFeedback({
+        id: task.id,
+        success: false,
+        msg: 'A tarefa principal é assinalada automaticamente ao aceder à app no dia de trabalho (Manhã após as 04:00 · Tarde após as 14:00).',
+      });
+      return;
+    }
+
     if (!canViewAll && isAutoManagedGestorDataRTask(task.description)) {
       setSaveFeedback({
         id: task.id,
@@ -292,19 +300,11 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
         targetColab,
         selectedDate,
         addDescription.trim(),
-        addTime.trim() || undefined,
-        {
-          pending: addIpaPending,
-          done: addIpaDone,
-          notDone: addIpaNotDone,
-        }
+        addTime.trim() || undefined
       );
       setIsAddModalOpen(false);
       setAddDescription('');
       setAddTime('');
-      setAddIpaPending(-0.3);
-      setAddIpaDone(0.3);
-      setAddIpaNotDone(-0.2);
       await loadData();
     } catch (err: any) {
       setAddError(err.message || 'Erro ao criar tarefa adicional.');
@@ -317,11 +317,6 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
     setEditingTask(task);
     setEditDescription(task.description);
     setEditTime(task.time || '');
-    const hasCustomIpa = task.type === 'ADICIONAL' || Boolean(task.ipaPoints);
-    setEditUseCustomIpa(hasCustomIpa);
-    setEditIpaPending(task.ipaPoints?.pending ?? -0.3);
-    setEditIpaDone(task.ipaPoints?.done ?? 0.3);
-    setEditIpaNotDone(task.ipaPoints?.notDone ?? -0.2);
     setEditError(null);
   };
 
@@ -331,18 +326,10 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
     setEditLoading(true);
     setEditError(null);
     try {
-      const ipaPayload = editUseCustomIpa
-        ? {
-            pending: editIpaPending,
-            done: editIpaDone,
-            notDone: editIpaNotDone,
-          }
-        : undefined;
       const updated = await api.updateTaskDetails(
         editingTask.id,
         editDescription.trim(),
-        editTime.trim() || undefined,
-        ipaPayload
+        editTime.trim() || undefined
       );
       setTasks(prev => prev.map(t => (t.id === updated.id ? updated : t)));
       setEditingTask(null);
@@ -385,8 +372,9 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
     const isSaving = savingTaskId === task.id;
     const feedback = saveFeedback?.id === task.id ? saveFeedback : null;
     const isTaskLocked = !isAdmin && isTaskStatusLockedForCollaborator(task.date, clockNow);
+    const isPrincipalAuto = task.type === 'PRINCIPAL';
     const isAutoGestorDataR = isAutoManagedGestorDataRTask(task.description);
-    const isLockedForCollabAuto = !canViewAll && isAutoGestorDataR;
+    const isLockedForCollabAuto = !canViewAll && (isAutoGestorDataR || isPrincipalAuto);
     const canAnswer =
       (canViewAll || task.mecanographicNumber === currentUser.mecanographicNumber) &&
       !isTaskLocked &&
@@ -432,25 +420,26 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                 </span>
               )}
 
+              {isPrincipalAuto && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md border bg-success-tint text-success-ink border-success-border">
+                  Automático · Acesso à App
+                </span>
+              )}
+
               {isAutoGestorDataR && (
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-md border bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/70">
                   Automático · Gestor de Data R
                 </span>
               )}
+
+              {task.status === 'NAO_FEITA' && task.autoNotDoneAfterDeadline && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md border bg-danger-tint text-danger-ink border-danger-border">
+                  Prazo 02:00 expirado (-0,50 IP)
+                </span>
+              )}
             </div>
 
             <p className="text-sm font-semibold text-on-surface">{task.description}</p>
-
-            {canViewAll && task.ipaPoints && (
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-on-surface-muted pt-0.5">
-                <span className="font-sans font-bold text-amber-ink">IPA:</span>
-                <span>Por assinalar {formatIpaOption(task.ipaPoints.pending)}</span>
-                <span className="text-line">·</span>
-                <span className="text-success-ink">Feita {formatIpaOption(task.ipaPoints.done)}</span>
-                <span className="text-line">·</span>
-                <span className="text-danger-ink">Não feita {formatIpaOption(task.ipaPoints.notDone)}</span>
-              </div>
-            )}
 
             {task.observation && (
               <div
@@ -518,7 +507,9 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
               <span
                 title={
                   isLockedForCollabAuto
-                    ? 'Preenchimento automático via app Gestor de Data R (não editável por colaboradores).'
+                    ? isPrincipalAuto
+                      ? 'Assinalada automaticamente ao aceder à app no dia de trabalho (Manhã > 04:00 · Tarde > 14:00).'
+                      : 'Preenchimento automático via app Gestor de Data R (não editável por colaboradores).'
                     : isTaskLocked
                     ? 'Estado bloqueado: o prazo terminou às 02:00 do dia seguinte.'
                     : undefined
@@ -679,9 +670,6 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                 if (!addColabNumber && workerCollaborators.length > 0) {
                   setAddColabNumber(workerCollaborators[0].mecanographicNumber);
                 }
-                setAddIpaPending(-0.3);
-                setAddIpaDone(0.3);
-                setAddIpaNotDone(-0.2);
                 setAddError(null);
                 setIsAddModalOpen(true);
               }}
@@ -809,13 +797,13 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
         )}
       </div>
 
-      {/* Indicadores de Cumprimento Semanal (Semana do dia consultado) e IPA */}
+      {/* Indicadores de Cumprimento Semanal (Semana do dia consultado) e IP (Dia / Mês / Ano) */}
       {performance && (
-        <div className="grid grid-cols-12 gap-2.5 sm:gap-4 items-stretch min-w-0">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 items-stretch min-w-0">
           {/* Cumprimento na Semana do dia em consulta */}
           <div
             className={`${
-              performance.annualScore?.eligible ? 'col-span-8' : 'col-span-12'
+              performance.ipScore?.eligible ? 'lg:col-span-6' : 'lg:col-span-12'
             } min-w-0 bg-surface-card rounded-2xl border border-line p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between gap-3 sm:gap-4`}
           >
             <div className="flex items-start sm:items-baseline justify-between gap-2 sm:gap-4 min-w-0">
@@ -865,25 +853,48 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
             </div>
           </div>
 
-          {/* IPA (apenas para COLABORADOR; Admins, Admin 2 e Gestores estão isentos) */}
-          {performance.annualScore?.eligible && (
+          {/* IP Dia / IP Mês / IP Ano (apenas para COLABORADOR; Admins, Admin 2 e Gestores estão isentos) */}
+          {performance.ipScore?.eligible && (
             <div
-              title={
-                isAdmin
-                  ? `IPA ${performance.annualScore.year}: Base ${formatIpaNumber(performance.annualScore.rawTotalPoints ?? 0)} (Tarefas ${formatIpaNumber(performance.annualScore.tasksNetPoints)} · Stocks ${formatIpaNumber(performance.annualScore.stockNetPoints)} · PDE ${formatIpaNumber(performance.annualScore.pdeNetPoints)}) × Nível ${formatIpaLevelLabel(performance.annualScore.ipaLevel)} × 20`
-                  : `IPA ${performance.annualScore.year}`
-              }
-              className="col-span-4 min-w-0 bg-surface-container text-on-surface rounded-xl border border-line p-3.5 sm:p-5 flex flex-col justify-between gap-2.5 sm:gap-3"
+              title={buildIpScoreTooltip(performance.ipScore)}
+              className="lg:col-span-6 min-w-0 bg-surface-card rounded-2xl border border-line p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between gap-2.5"
             >
-              <span className="text-[11px] sm:text-xs font-semibold text-primary leading-tight">
-                {isAdmin
-                  ? `IPA · Nível ${formatIpaLevelLabel(performance.annualScore.ipaLevel)}`
-                  : 'IPA'}
-              </span>
-              <div className="flex items-baseline gap-1 sm:gap-1.5 min-w-0 flex-wrap">
-                <span className="text-xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-on-surface leading-none">
-                  {formatIpaTotal(performance.annualScore.totalPoints)}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-primary leading-tight">
+                  Índice de Pontos (IP)
                 </span>
+                <span className="text-[10px] sm:text-[11px] font-mono text-on-surface-subtle">
+                  Ano {performance.ipScore.year}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                <div className="rounded-xl bg-surface-container border border-line-subtle px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold text-on-surface-muted uppercase tracking-wide">
+                    IP Dia
+                  </div>
+                  <div className="text-lg sm:text-2xl font-bold font-mono tabular-nums tracking-tight text-on-surface leading-tight mt-0.5">
+                    {formatIpValue(performance.ipScore.ipDia)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-surface-container border border-line-subtle px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold text-on-surface-muted uppercase tracking-wide">
+                    IP Mês
+                  </div>
+                  <div className="text-lg sm:text-2xl font-bold font-mono tabular-nums tracking-tight text-primary leading-tight mt-0.5">
+                    {formatIpValue(performance.ipScore.ipMes)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-surface-container border border-line-subtle px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold text-on-surface-muted uppercase tracking-wide">
+                    IP Ano
+                  </div>
+                  <div className="text-lg sm:text-2xl font-bold font-mono tabular-nums tracking-tight text-on-surface leading-tight mt-0.5">
+                    {formatIpValue(performance.ipScore.ipAno)}
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -1034,7 +1045,7 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 px-4 sm:px-5 py-3.5 border-b border-line-subtle">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="text-sm font-bold text-on-surface tracking-tight">
-                    Cumprimento Diário e IPA — Colaboradores em Trabalho
+                    Cumprimento Diário e IP — Colaboradores em Trabalho
                   </span>
                   <span className="text-xs text-on-surface-subtle font-mono tabular-nums shrink-0">
                     · {workingDaily.length}
@@ -1064,13 +1075,6 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                         : item.completionRate >= 50
                         ? 'bg-amber-brand'
                         : 'bg-danger';
-                    const ipaVal = item.annualScore.totalPoints;
-                    const ipaColor =
-                      ipaVal > 0
-                        ? 'text-success-ink'
-                        : ipaVal < 0
-                        ? 'text-danger-ink'
-                        : 'text-on-surface';
 
                     return (
                       <button
@@ -1111,7 +1115,7 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                           </div>
 
                           {/* Barra de cumprimento do dia */}
-                          <div className="col-span-8 md:col-span-5 flex items-center gap-3 min-w-0">
+                          <div className="col-span-12 sm:col-span-5 md:col-span-3 flex items-center gap-2.5 min-w-0">
                             <div
                               role="progressbar"
                               aria-valuenow={item.completionRate}
@@ -1136,30 +1140,40 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                                 <span />
                               </div>
                             </div>
-                            <span className="w-11 text-right text-sm font-bold font-mono tabular-nums text-on-surface shrink-0">
+                            <span className="w-10 text-right text-xs sm:text-sm font-bold font-mono tabular-nums text-on-surface shrink-0">
                               {item.completionRate}%
                             </span>
                           </div>
 
-                          {/* Pontuação IPA à frente da barra */}
+                          {/* Pontuação IP Dia / IP Mês / IP Ano */}
                           <div
-                            className="col-span-4 md:col-span-3 flex items-center justify-end gap-3 pl-2 border-l border-line-subtle"
-                            title={
-                              isAdmin
-                                ? `IPA ${item.annualScore.year}: Base ${formatIpaNumber(item.annualScore.rawTotalPoints ?? 0)} (Tarefas ${formatIpaNumber(item.annualScore.tasksNetPoints)} · Stocks ${formatIpaNumber(item.annualScore.stockNetPoints)} · PDE ${formatIpaNumber(item.annualScore.pdeNetPoints)}) × Nível ${formatIpaLevelLabel(item.annualScore.ipaLevel)} × 20`
-                                : `IPA ${item.annualScore.year}`
-                            }
+                            className="col-span-12 sm:col-span-7 md:col-span-5 flex items-center justify-end gap-2 sm:gap-3 sm:pl-3 sm:border-l border-line-subtle"
+                            title={buildIpScoreTooltip(item.ipScore)}
                           >
-                            <div className="text-right min-w-0">
-                              <div className="text-[11px] font-medium text-on-surface-subtle leading-tight">
-                                {isAdmin
-                                  ? `IPA · ×${formatIpaLevelLabel(item.annualScore.ipaLevel)}`
-                                  : 'IPA'}
+                            <div className="grid grid-cols-3 gap-2 sm:gap-3 flex-1 sm:flex-initial">
+                              <div className="text-right min-w-[54px]">
+                                <div className="text-[10px] font-semibold uppercase tracking-wide text-on-surface-subtle leading-tight">
+                                  IP Dia
+                                </div>
+                                <div className="text-sm font-bold font-mono tabular-nums text-on-surface leading-tight mt-0.5">
+                                  {formatIpValue(item.ipScore.ipDia)}
+                                </div>
                               </div>
-                              <div
-                                className={`text-base sm:text-lg font-bold font-mono tabular-nums leading-tight ${ipaColor}`}
-                              >
-                                {formatIpaTotal(ipaVal, true)}
+                              <div className="text-right min-w-[54px]">
+                                <div className="text-[10px] font-semibold uppercase tracking-wide text-on-surface-subtle leading-tight">
+                                  IP Mês
+                                </div>
+                                <div className="text-sm font-bold font-mono tabular-nums text-primary leading-tight mt-0.5">
+                                  {formatIpValue(item.ipScore.ipMes)}
+                                </div>
+                              </div>
+                              <div className="text-right min-w-[54px]">
+                                <div className="text-[10px] font-semibold uppercase tracking-wide text-on-surface-subtle leading-tight">
+                                  IP Ano
+                                </div>
+                                <div className="text-sm font-bold font-mono tabular-nums text-on-surface leading-tight mt-0.5">
+                                  {formatIpValue(item.ipScore.ipAno)}
+                                </div>
                               </div>
                             </div>
                             <ChevronRight className="w-4 h-4 text-on-surface-subtle group-hover:text-on-surface group-hover:translate-x-0.5 transition-all shrink-0" />
@@ -1395,59 +1409,6 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                 />
               </div>
 
-              <div className="p-3 bg-surface-container border border-line rounded-xl space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-on-surface uppercase tracking-wider text-[11px]">
-                    Escala IPA da Tarefa
-                  </span>
-                  <span className="text-[10px] font-mono text-on-surface-muted">-1,0 a +1,0 (passo 0,1)</span>
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-[10px] font-bold text-amber-ink mb-1">Por Assinalar</label>
-                    <select
-                      value={addIpaPending}
-                      onChange={e => setAddIpaPending(Number(e.target.value))}
-                      className="w-full px-2 py-1.5 bg-surface-card border border-line rounded-lg font-mono font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand cursor-pointer"
-                    >
-                      {IPA_POINT_OPTIONS.map(opt => (
-                        <option key={`add-p-${opt}`} value={opt}>
-                          {formatIpaOption(opt)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-success-ink mb-1">Feita</label>
-                    <select
-                      value={addIpaDone}
-                      onChange={e => setAddIpaDone(Number(e.target.value))}
-                      className="w-full px-2 py-1.5 bg-surface-card border border-line rounded-lg font-mono font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand cursor-pointer"
-                    >
-                      {IPA_POINT_OPTIONS.map(opt => (
-                        <option key={`add-d-${opt}`} value={opt}>
-                          {formatIpaOption(opt)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-danger-ink mb-1">Não Feita</label>
-                    <select
-                      value={addIpaNotDone}
-                      onChange={e => setAddIpaNotDone(Number(e.target.value))}
-                      className="w-full px-2 py-1.5 bg-surface-card border border-line rounded-lg font-mono font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand cursor-pointer"
-                    >
-                      {IPA_POINT_OPTIONS.map(opt => (
-                        <option key={`add-n-${opt}`} value={opt}>
-                          {formatIpaOption(opt)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              </div>
-
               <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-line">
                 <button
                   type="button"
@@ -1518,68 +1479,6 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                   onChange={e => setEditTime(e.target.value)}
                   className="w-full px-3 py-2 bg-surface-container border border-line rounded-lg focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-amber-brand font-mono text-on-surface"
                 />
-              </div>
-
-              <div className="p-3 bg-surface-container border border-line rounded-xl space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2 font-bold text-on-surface text-[11px] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={editUseCustomIpa}
-                      onChange={e => setEditUseCustomIpa(e.target.checked)}
-                      className="rounded accent-amber-brand cursor-pointer"
-                    />
-                    <span className="uppercase tracking-wider">Definir Pontos IPA (-1,0 a +1,0)</span>
-                  </label>
-                  <span className="text-[10px] font-mono text-on-surface-muted">passo 0,1</span>
-                </div>
-
-                {editUseCustomIpa && (
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-bold text-amber-ink mb-1">Por Assinalar</label>
-                      <select
-                        value={editIpaPending}
-                        onChange={e => setEditIpaPending(Number(e.target.value))}
-                        className="w-full px-2 py-1.5 bg-surface-card border border-line rounded-lg font-mono font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand cursor-pointer"
-                      >
-                        {IPA_POINT_OPTIONS.map(opt => (
-                          <option key={`edit-p-${opt}`} value={opt}>
-                            {formatIpaOption(opt)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-success-ink mb-1">Feita</label>
-                      <select
-                        value={editIpaDone}
-                        onChange={e => setEditIpaDone(Number(e.target.value))}
-                        className="w-full px-2 py-1.5 bg-surface-card border border-line rounded-lg font-mono font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand cursor-pointer"
-                      >
-                        {IPA_POINT_OPTIONS.map(opt => (
-                          <option key={`edit-d-${opt}`} value={opt}>
-                            {formatIpaOption(opt)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-danger-ink mb-1">Não Feita</label>
-                      <select
-                        value={editIpaNotDone}
-                        onChange={e => setEditIpaNotDone(Number(e.target.value))}
-                        className="w-full px-2 py-1.5 bg-surface-card border border-line rounded-lg font-mono font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-amber-brand cursor-pointer"
-                      >
-                        {IPA_POINT_OPTIONS.map(opt => (
-                          <option key={`edit-n-${opt}`} value={opt}>
-                            {formatIpaOption(opt)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                )}
               </div>
 
               <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-line">
