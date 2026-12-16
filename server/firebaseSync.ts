@@ -13,9 +13,12 @@ import {
   collection,
   query,
   where,
+  limit,
+  onSnapshot,
   writeBatch,
   getDocFromServer,
   Firestore,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import type {
   Collaborator,
@@ -538,10 +541,98 @@ export async function computeAndSaveDailyStat(
   return stat;
 }
 
+export const ALL_SYNC_COLLECTIONS = [
+  'tasks',
+  'meals',
+  'stocks',
+  'pdes',
+  'notifications',
+  'collaborators',
+  'articles',
+  'imports',
+  'statistics',
+] as const;
+
+export type SyncCollectionName = (typeof ALL_SYNC_COLLECTIONS)[number];
+
+export const SYNC_META_DOC_ID = '__sync_meta__';
+
+export interface FirestoreSyncMeta {
+  id: string;
+  docType: 'SYNC_META';
+  collections: Partial<Record<SyncCollectionName, string>>;
+  updatedAt: string;
+  updatedByInstance?: string;
+}
+
 /**
- * Carrega todos os registos persistidos no Firestore para hidratar a base de dados em memória
+ * Lê apenas 1 documento sentinela (1 unidade de leitura) para verificar quais coleções
+ * sofreram alterações remotas desde a última sincronização local em disco.
  */
-export async function loadAllFromFirestore(): Promise<{
+export async function fetchFirestoreSyncMeta(): Promise<FirestoreSyncMeta | null> {
+  if (isFirestoreInQuotaBackoff()) return null;
+  const firestore = initFirebase();
+  if (!firestore) return null;
+
+  try {
+    const snap = await withTimeout(
+      getDoc(doc(firestore, 'statistics', SYNC_META_DOC_ID)),
+      6000,
+      'fetchFirestoreSyncMeta',
+      null
+    );
+    if (!snap || !snap.exists()) return null;
+    const data = snap.data() as Partial<FirestoreSyncMeta> | undefined;
+    if (!data || typeof data.collections !== 'object' || !data.collections) return null;
+    return {
+      id: SYNC_META_DOC_ID,
+      docType: 'SYNC_META',
+      collections: data.collections,
+      updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+      updatedByInstance:
+        typeof data.updatedByInstance === 'string' ? data.updatedByInstance : undefined,
+    };
+  } catch (err) {
+    noteFirestoreError('fetchFirestoreSyncMeta', err);
+    return null;
+  }
+}
+
+/**
+ * Atualiza o documento sentinela com os timestamps mais recentes das coleções alteradas.
+ */
+export async function updateFirestoreSyncMeta(
+  collectionsPatch: Partial<Record<SyncCollectionName, string>>,
+  instanceId: string
+): Promise<boolean> {
+  if (isFirestoreInQuotaBackoff()) return false;
+  const firestore = initFirebase();
+  if (!firestore) return false;
+
+  try {
+    const payload = sanitizeForFirestore({
+      id: SYNC_META_DOC_ID,
+      docType: 'SYNC_META',
+      collections: collectionsPatch,
+      updatedAt: new Date().toISOString(),
+      updatedByInstance: instanceId,
+    });
+    return await withTimeout(
+      setDoc(doc(firestore, 'statistics', SYNC_META_DOC_ID), payload, { merge: true }).then(
+        () => true
+      ),
+      FIRESTORE_OP_TIMEOUT_MS,
+      'updateFirestoreSyncMeta',
+      false
+    );
+  } catch (err) {
+    noteFirestoreError('updateFirestoreSyncMeta', err);
+    return false;
+  }
+}
+
+export interface FirestoreLoadedData {
+  loadedCollections: SyncCollectionName[];
   collaborators?: Collaborator[];
   articles?: Article[];
   tasks?: DailyTask[];
@@ -558,227 +649,267 @@ export async function loadAllFromFirestore(): Promise<{
   vacationPeriods?: VacationPeriod[];
   vacationPopupAcks?: VacationPopupAck[];
   chfVacationRecords?: ChfVacationRecord[];
-} | null> {
+  pendingGestorDataREvents?: FirestoreGestorDataREventDoc[];
+}
+
+/**
+ * Carrega apenas as coleções solicitadas do Firestore (hidratação incremental ou total),
+ * poupando milhares de unidades de leitura em arranques quentes.
+ */
+export async function loadCollectionsFromFirestore(
+  collectionsToLoad: ReadonlyArray<SyncCollectionName>
+): Promise<FirestoreLoadedData | null> {
+  if (isFirestoreInQuotaBackoff()) return null;
   const firestore = initFirebase();
   if (!firestore) return null;
 
-  try {
-    // Carregar em blocos pequenos (máx. 3 coleções em paralelo) para respeitar limites de concorrência
-    // Nota: 'audits' fica apenas em armazenamento local para poupar leituras/gravações diárias no Firestore.
-    const collectionNames = [
-      'tasks',
-      'meals',
-      'stocks',
-      'pdes',
-      'notifications',
-      'collaborators',
-      'articles',
-      'imports',
-      'statistics',
-    ] as const;
+  const uniqueCols = Array.from(new Set(collectionsToLoad));
+  if (uniqueCols.length === 0) {
+    return { loadedCollections: [] };
+  }
 
+  try {
     const loadChunked = async () => {
-      const results: Array<Awaited<ReturnType<typeof getDocs>>> = [];
+      const results = new Map<SyncCollectionName, Awaited<ReturnType<typeof getDocs>>>();
       const CHUNK_SIZE = 3;
-      for (let i = 0; i < collectionNames.length; i += CHUNK_SIZE) {
-        const slice = collectionNames.slice(i, i + CHUNK_SIZE);
-        const chunkSnaps = await Promise.all(slice.map(name => getDocs(collection(firestore, name))));
-        results.push(...chunkSnaps);
+      for (let i = 0; i < uniqueCols.length; i += CHUNK_SIZE) {
+        const slice = uniqueCols.slice(i, i + CHUNK_SIZE);
+        const chunkSnaps = await Promise.all(
+          slice.map(async name => [name, await getDocs(collection(firestore, name))] as const)
+        );
+        for (const [name, snap] of chunkSnaps) {
+          results.set(name, snap);
+        }
       }
       return results;
     };
 
-    const snapshots = await withTimeout(
+    const snapMap = await withTimeout(
       loadChunked(),
       FIRESTORE_HYDRATE_TIMEOUT_MS,
-      'loadAllFromFirestore',
+      `loadCollectionsFromFirestore(${uniqueCols.join(',')})`,
       null
     );
 
-    if (!snapshots) {
+    if (!snapMap) {
       return null;
     }
 
-    const [
-      tasksSnap,
-      mealsSnap,
-      stocksSnap,
-      pdesSnap,
-      notifsSnap,
-      colabsSnap,
-      articlesSnap,
-      importsSnap,
-      statisticsSnap,
-    ] = snapshots;
+    const out: FirestoreLoadedData = {
+      loadedCollections: uniqueCols,
+    };
 
-    const tasks: DailyTask[] = [];
-    tasksSnap.forEach(d => {
-      const data = d.data() as DailyTask;
-      if (data && data.id) tasks.push(data);
-    });
+    const tasksSnap = snapMap.get('tasks');
+    if (tasksSnap) {
+      const tasks: DailyTask[] = [];
+      tasksSnap.forEach(d => {
+        const data = d.data() as DailyTask;
+        if (data && data.id) tasks.push(data);
+      });
+      out.tasks = tasks;
+    }
 
-    const meals: MealSchedule[] = [];
-    mealsSnap.forEach(d => {
-      const data = d.data() as MealSchedule;
-      if (data && data.id) meals.push(data);
-    });
+    const mealsSnap = snapMap.get('meals');
+    if (mealsSnap) {
+      const meals: MealSchedule[] = [];
+      mealsSnap.forEach(d => {
+        const data = d.data() as MealSchedule;
+        if (data && data.id) meals.push(data);
+      });
+      out.meals = meals;
+    }
 
-    const stocks: StockRecord[] = [];
-    stocksSnap.forEach(d => {
-      const data = d.data() as StockRecord;
-      if (data && data.id) stocks.push(data);
-    });
+    const stocksSnap = snapMap.get('stocks');
+    if (stocksSnap) {
+      const stocks: StockRecord[] = [];
+      stocksSnap.forEach(d => {
+        const data = d.data() as StockRecord;
+        if (data && data.id) stocks.push(data);
+      });
+      out.stocks = stocks;
+    }
 
-    const pdes: PdeRequest[] = [];
-    pdesSnap.forEach(d => {
-      const data = d.data() as PdeRequest;
-      if (data && data.id) pdes.push(data);
-    });
+    const pdesSnap = snapMap.get('pdes');
+    if (pdesSnap) {
+      const pdes: PdeRequest[] = [];
+      pdesSnap.forEach(d => {
+        const data = d.data() as PdeRequest;
+        if (data && data.id) pdes.push(data);
+      });
+      out.pdes = pdes;
+    }
 
-    const notifications: InAppNotification[] = [];
-    notifsSnap.forEach(d => {
-      const data = d.data() as InAppNotification;
-      if (data && data.id) notifications.push(data);
-    });
+    const notifsSnap = snapMap.get('notifications');
+    if (notifsSnap) {
+      const notifications: InAppNotification[] = [];
+      notifsSnap.forEach(d => {
+        const data = d.data() as InAppNotification;
+        if (data && data.id) notifications.push(data);
+      });
+      out.notifications = notifications;
+    }
 
-    const collaborators: Collaborator[] = [];
-    colabsSnap.forEach(d => {
-      const data = d.data() as Collaborator;
-      if (data && data.id) collaborators.push(data);
-    });
+    const colabsSnap = snapMap.get('collaborators');
+    if (colabsSnap) {
+      const collaborators: Collaborator[] = [];
+      colabsSnap.forEach(d => {
+        const data = d.data() as Collaborator;
+        if (data && data.id) collaborators.push(data);
+      });
+      out.collaborators = collaborators;
+    }
 
-    const articles: Article[] = [];
-    articlesSnap.forEach(d => {
-      const data = d.data() as Article;
-      if (data && data.id) articles.push(data);
-    });
+    const articlesSnap = snapMap.get('articles');
+    if (articlesSnap) {
+      const articles: Article[] = [];
+      articlesSnap.forEach(d => {
+        const data = d.data() as Article;
+        if (data && data.id) articles.push(data);
+      });
+      out.articles = articles;
+    }
 
-    const imports: ImportRecord[] = [];
-    importsSnap.forEach(d => {
-      const data = d.data() as ImportRecord;
-      if (data && data.id) imports.push(data);
-    });
+    const importsSnap = snapMap.get('imports');
+    if (importsSnap) {
+      const imports: ImportRecord[] = [];
+      importsSnap.forEach(d => {
+        const data = d.data() as ImportRecord;
+        if (data && data.id) imports.push(data);
+      });
+      out.imports = imports;
+    }
 
-    const salesEntries: DailySalesEntry[] = [];
-    const salesPopupAcks: SalesPopupAck[] = [];
-    const ipDayRecords: IpDayRecord[] = [];
-    const legacyIpaStatisticIds: string[] = [];
-    const vacationPeriods: VacationPeriod[] = [];
-    const vacationPopupAcks: VacationPopupAck[] = [];
-    const chfVacationRecords: ChfVacationRecord[] = [];
-    statisticsSnap.forEach(d => {
-      const data = d.data() as any;
-      if (!data) return;
-      const docId = String(data.id || d.id || '');
-      if (!docId) return;
-      if (data.docType === 'SALES_ENTRY' || docId.startsWith('sales-day-')) {
-        if (typeof data.date === 'string' && typeof data.amount === 'number') {
-          salesEntries.push(data as DailySalesEntry);
-        }
-      } else if (data.docType === 'SALES_POPUP_ACK' || docId.startsWith('sales-ack-')) {
-        if (typeof data.mecanographicNumber === 'string') {
-          salesPopupAcks.push(data as SalesPopupAck);
-        }
-      } else if (data.docType === 'IP_DAY_RECORD' || docId.startsWith('ip-day-')) {
-        if (
-          typeof data.mecanographicNumber === 'string' &&
-          typeof data.date === 'string' &&
-          Array.isArray(data.tasks)
-        ) {
-          ipDayRecords.push({
-            id: `ip-day-${data.mecanographicNumber}-${data.date}`,
-            docType: 'IP_DAY_RECORD',
-            mecanographicNumber: data.mecanographicNumber,
-            date: data.date,
-            tasks: data.tasks.map((t: any) => ({
-              taskId: t.taskId,
-              description: t.description,
-              type: t.type,
-              source: t.source,
-              status: t.status,
-              ...(t.autoNotDoneAfterDeadline ? { autoNotDoneAfterDeadline: true } : {}),
-              ...(t.answeredAt ? { answeredAt: t.answeredAt } : {}),
-              ...(t.updatedAt ? { updatedAt: t.updatedAt } : {}),
-            })),
-            updatedAt: data.updatedAt || new Date().toISOString(),
+    const statisticsSnap = snapMap.get('statistics');
+    if (statisticsSnap) {
+      const salesEntries: DailySalesEntry[] = [];
+      const salesPopupAcks: SalesPopupAck[] = [];
+      const ipDayRecords: IpDayRecord[] = [];
+      const legacyIpaStatisticIds: string[] = [];
+      const vacationPeriods: VacationPeriod[] = [];
+      const vacationPopupAcks: VacationPopupAck[] = [];
+      const chfVacationRecords: ChfVacationRecord[] = [];
+      const pendingGestorDataREvents: FirestoreGestorDataREventDoc[] = [];
+
+      statisticsSnap.forEach(d => {
+        const data = d.data() as any;
+        if (!data) return;
+        const docId = String(data.id || d.id || '');
+        if (!docId || docId === SYNC_META_DOC_ID || data.docType === 'SYNC_META') return;
+
+        if (data.docType === 'GESTOR_DATA_R_EVENT' && data.processed !== true) {
+          pendingGestorDataREvents.push({
+            id: d.id,
+            source: 'primary',
+            collectionName: 'statistics',
+            data,
           });
-        }
-      } else if (
-        data.docType === 'IPA_DAY_SNAPSHOT' ||
-        docId.startsWith('ipa-day-') ||
-        data.docType === 'IPA_ADJUSTMENT' ||
-        docId.startsWith('ipa-adj-')
-      ) {
-        // Marcar documentos legados do antigo sistema IPA para remoção definitiva do Firestore,
-        // preservando apenas o histórico bruto de tarefas para o recálculo no novo sistema IP.
-        legacyIpaStatisticIds.push(d.id);
-        if (
-          (data.docType === 'IPA_DAY_SNAPSHOT' || docId.startsWith('ipa-day-')) &&
-          typeof data.mecanographicNumber === 'string' &&
-          typeof data.date === 'string' &&
-          Array.isArray(data.tasks)
+        } else if (data.docType === 'SALES_ENTRY' || docId.startsWith('sales-day-')) {
+          if (typeof data.date === 'string' && typeof data.amount === 'number') {
+            salesEntries.push(data as DailySalesEntry);
+          }
+        } else if (data.docType === 'SALES_POPUP_ACK' || docId.startsWith('sales-ack-')) {
+          if (typeof data.mecanographicNumber === 'string') {
+            salesPopupAcks.push(data as SalesPopupAck);
+          }
+        } else if (data.docType === 'IP_DAY_RECORD' || docId.startsWith('ip-day-')) {
+          if (
+            typeof data.mecanographicNumber === 'string' &&
+            typeof data.date === 'string' &&
+            Array.isArray(data.tasks)
+          ) {
+            ipDayRecords.push({
+              id: `ip-day-${data.mecanographicNumber}-${data.date}`,
+              docType: 'IP_DAY_RECORD',
+              mecanographicNumber: data.mecanographicNumber,
+              date: data.date,
+              tasks: data.tasks.map((t: any) => ({
+                taskId: t.taskId,
+                description: t.description,
+                type: t.type,
+                source: t.source,
+                status: t.status,
+                ...(t.autoNotDoneAfterDeadline ? { autoNotDoneAfterDeadline: true } : {}),
+                ...(t.answeredAt ? { answeredAt: t.answeredAt } : {}),
+                ...(t.updatedAt ? { updatedAt: t.updatedAt } : {}),
+              })),
+              updatedAt: data.updatedAt || new Date().toISOString(),
+            });
+          }
+        } else if (
+          data.docType === 'IPA_DAY_SNAPSHOT' ||
+          docId.startsWith('ipa-day-') ||
+          data.docType === 'IPA_ADJUSTMENT' ||
+          docId.startsWith('ipa-adj-')
         ) {
-          ipDayRecords.push({
-            id: `ip-day-${data.mecanographicNumber}-${data.date}`,
-            docType: 'IP_DAY_RECORD',
-            mecanographicNumber: data.mecanographicNumber,
-            date: data.date,
-            tasks: data.tasks.map((t: any) => ({
-              taskId: t.taskId,
-              description: t.description,
-              type: t.type,
-              source: t.source,
-              status: t.status,
-              ...(t.answeredAt ? { answeredAt: t.answeredAt } : {}),
-              ...(t.updatedAt ? { updatedAt: t.updatedAt } : {}),
-            })),
-            updatedAt: data.updatedAt || new Date().toISOString(),
-          });
+          legacyIpaStatisticIds.push(d.id);
+          if (
+            (data.docType === 'IPA_DAY_SNAPSHOT' || docId.startsWith('ipa-day-')) &&
+            typeof data.mecanographicNumber === 'string' &&
+            typeof data.date === 'string' &&
+            Array.isArray(data.tasks)
+          ) {
+            ipDayRecords.push({
+              id: `ip-day-${data.mecanographicNumber}-${data.date}`,
+              docType: 'IP_DAY_RECORD',
+              mecanographicNumber: data.mecanographicNumber,
+              date: data.date,
+              tasks: data.tasks.map((t: any) => ({
+                taskId: t.taskId,
+                description: t.description,
+                type: t.type,
+                source: t.source,
+                status: t.status,
+                ...(t.answeredAt ? { answeredAt: t.answeredAt } : {}),
+                ...(t.updatedAt ? { updatedAt: t.updatedAt } : {}),
+              })),
+              updatedAt: data.updatedAt || new Date().toISOString(),
+            });
+          }
+        } else if (data.docType === 'VACATION_PERIOD' || docId.startsWith('vac-period-')) {
+          if (
+            typeof data.mecanographicNumber === 'string' &&
+            typeof data.startDate === 'string' &&
+            typeof data.endDate === 'string'
+          ) {
+            vacationPeriods.push(data as VacationPeriod);
+          }
+        } else if (data.docType === 'VACATION_POPUP_ACK' || docId.startsWith('vac-ack-')) {
+          if (typeof data.mecanographicNumber === 'string' && typeof data.lastSeenDate === 'string') {
+            vacationPopupAcks.push(data as VacationPopupAck);
+          }
+        } else if (data.docType === 'CHF_VACATION_RECORD' || docId.startsWith('chf-vac-')) {
+          if (typeof data.memberId === 'string' && Array.isArray(data.vacationDates)) {
+            chfVacationRecords.push(data as ChfVacationRecord);
+          }
         }
-      } else if (data.docType === 'VACATION_PERIOD' || docId.startsWith('vac-period-')) {
-        if (
-          typeof data.mecanographicNumber === 'string' &&
-          typeof data.startDate === 'string' &&
-          typeof data.endDate === 'string'
-        ) {
-          vacationPeriods.push(data as VacationPeriod);
-        }
-      } else if (data.docType === 'VACATION_POPUP_ACK' || docId.startsWith('vac-ack-')) {
-        if (typeof data.mecanographicNumber === 'string' && typeof data.lastSeenDate === 'string') {
-          vacationPopupAcks.push(data as VacationPopupAck);
-        }
-      } else if (data.docType === 'CHF_VACATION_RECORD' || docId.startsWith('chf-vac-')) {
-        if (typeof data.memberId === 'string' && Array.isArray(data.vacationDates)) {
-          chfVacationRecords.push(data as ChfVacationRecord);
-        }
-      }
-    });
+      });
+
+      out.salesEntries = salesEntries;
+      out.salesPopupAcks = salesPopupAcks;
+      out.ipDayRecords = ipDayRecords;
+      out.legacyIpaStatisticIds = legacyIpaStatisticIds;
+      out.vacationPeriods = vacationPeriods;
+      out.vacationPopupAcks = vacationPopupAcks;
+      out.chfVacationRecords = chfVacationRecords;
+      out.pendingGestorDataREvents = pendingGestorDataREvents;
+    }
 
     console.log(
-      `[Firebase] Carregados do Firestore: ${tasks.length} tarefas, ${meals.length} refeições, ${stocks.length} stocks, ${pdes.length} PDEs, ${imports.length} importações, ${collaborators.length} colaboradores, ${articles.length} artigos, ${salesEntries.length} vendas diárias, ${ipDayRecords.length} registos IP, ${vacationPeriods.length} períodos de férias, ${chfVacationRecords.length} registos férias CHF.`
+      `[Firebase] Hidratação concluída (${uniqueCols.join(', ')}): ${out.tasks?.length ?? '-'} tarefas, ${out.meals?.length ?? '-'} refeições, ${out.stocks?.length ?? '-'} stocks, ${out.pdes?.length ?? '-'} PDEs, ${out.imports?.length ?? '-'} importações, ${out.collaborators?.length ?? '-'} colaboradores, ${out.articles?.length ?? '-'} artigos.`
     );
 
-    return {
-      tasks,
-      meals,
-      stocks,
-      pdes,
-      notifications,
-      collaborators,
-      articles,
-      imports,
-      salesEntries,
-      salesPopupAcks,
-      ipDayRecords,
-      legacyIpaStatisticIds,
-      vacationPeriods,
-      vacationPopupAcks,
-      chfVacationRecords,
-    };
+    return out;
   } catch (error) {
-    noteFirestoreError('loadAllFromFirestore', error);
+    noteFirestoreError('loadCollectionsFromFirestore', error);
     return null;
   }
+}
+
+/**
+ * Carrega todos os registos persistidos no Firestore para hidratar a base de dados em memória
+ */
+export async function loadAllFromFirestore(): Promise<FirestoreLoadedData | null> {
+  return loadCollectionsFromFirestore(ALL_SYNC_COLLECTIONS);
 }
 
 /**
@@ -935,8 +1066,16 @@ async function queryPendingEventsFromFirestoreInstance(
     try {
       const q =
         queryMode === 'statistics_doctype'
-          ? query(collection(firestore, collectionName), where('docType', '==', 'GESTOR_DATA_R_EVENT'))
-          : query(collection(firestore, collectionName), where('processed', '==', false));
+          ? query(
+              collection(firestore, collectionName),
+              where('docType', '==', 'GESTOR_DATA_R_EVENT'),
+              limit(50)
+            )
+          : query(
+              collection(firestore, collectionName),
+              where('processed', '==', false),
+              limit(50)
+            );
 
       const snap = await withTimeout(
         getDocs(q),
@@ -981,6 +1120,102 @@ async function queryPendingEventsFromFirestoreInstance(
   }
 
   return found;
+}
+
+/**
+ * Escuta em tempo real (onSnapshot com limit(50)) novos eventos pendentes do Gestor de Data R.
+ * Custa apenas 1 leitura no arranque e 0 leituras em repouso, eliminando milhares de leituras/dia
+ * causadas por polling periódico com getDocs().
+ */
+export function subscribePendingGestorDataREvents(
+  onEvents: (docs: FirestoreGestorDataREventDoc[]) => void
+): () => void {
+  const unsubscribers: Unsubscribe[] = [];
+
+  const attachListener = (
+    firestore: Firestore,
+    source: GestorDataREventSource,
+    collectionName: string,
+    queryMode: 'statistics_doctype' | 'processed_false'
+  ) => {
+    const q =
+      queryMode === 'statistics_doctype'
+        ? query(
+            collection(firestore, collectionName),
+            where('docType', '==', 'GESTOR_DATA_R_EVENT'),
+            limit(50)
+          )
+        : query(
+            collection(firestore, collectionName),
+            where('processed', '==', false),
+            limit(50)
+          );
+
+    const unsub = onSnapshot(
+      q,
+      snap => {
+        if (snap.empty) return;
+        const docs: FirestoreGestorDataREventDoc[] = [];
+        snap.forEach(d => {
+          const data = (d.data() || {}) as Record<string, unknown>;
+          if (data.processed !== true) {
+            docs.push({ id: d.id, source, collectionName, data });
+          }
+        });
+        if (docs.length > 0) {
+          onEvents(docs);
+        }
+      },
+      err => {
+        if (isPermissionDeniedError(err)) {
+          deniedCollectionsUntil.set(`${source}:${collectionName}`, Date.now() + 30 * 60 * 1000);
+          console.warn(
+            `[Firebase] Listener GestorDataR desativado em "${collectionName}" (${source}) por falta de permissão.`
+          );
+          try {
+            unsub();
+          } catch {
+            // ignore
+          }
+        } else {
+          noteFirestoreError(`onSnapshot(${source}:${collectionName})`, err);
+        }
+      }
+    );
+
+    unsubscribers.push(unsub);
+  };
+
+  const primaryFirestore = initFirebase();
+  if (primaryFirestore) {
+    attachListener(primaryFirestore, 'primary', 'gestor_data_r_events', 'processed_false');
+    attachListener(primaryFirestore, 'primary', 'statistics', 'statistics_doctype');
+  }
+
+  const externalFirestore = initExternalGestorDataRFirebase();
+  if (externalFirestore) {
+    const customCollection = cleanEnvValue(process.env.GESTOR_DATA_R_FIREBASE_COLLECTION);
+    attachListener(externalFirestore, 'external', 'gestor_data_r_events', 'processed_false');
+    attachListener(externalFirestore, 'external', 'statistics', 'statistics_doctype');
+    if (
+      customCollection &&
+      customCollection !== 'statistics' &&
+      customCollection !== 'gestor_data_r_events' &&
+      /^[A-Za-z0-9_-]{1,80}$/.test(customCollection)
+    ) {
+      attachListener(externalFirestore, 'external', customCollection, 'processed_false');
+    }
+  }
+
+  return () => {
+    for (const unsub of unsubscribers) {
+      try {
+        unsub();
+      } catch {
+        // ignore
+      }
+    }
+  };
 }
 
 /**
@@ -1077,9 +1312,14 @@ async function queryProcessedEventsFromFirestoreInstance(
         queryMode === 'statistics_processed'
           ? query(
               collection(firestore, collectionName),
-              where('docType', '==', 'GESTOR_DATA_R_EVENT_PROCESSED')
+              where('docType', '==', 'GESTOR_DATA_R_EVENT_PROCESSED'),
+              limit(100)
             )
-          : query(collection(firestore, collectionName), where('processed', '==', true));
+          : query(
+              collection(firestore, collectionName),
+              where('processed', '==', true),
+              limit(100)
+            );
 
       const snap = await withTimeout(
         getDocs(q),

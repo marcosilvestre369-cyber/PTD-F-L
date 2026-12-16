@@ -105,7 +105,7 @@ export function exportVacationsPdf(
     for (const c of list) {
       const p1 = c.periods.find(p => p.phase === 1);
       const p2 = c.periods.find(p => p.phase === 2);
-      const p3 = c.periods.find(p => p.phase === 3);
+      const p3List = c.periods.filter(p => p.phase === 3);
       const fmtPeriod = (p?: typeof p1) =>
         p
           ? `${formatDateShort(p.startDate)} a ${formatDateShort(p.endDate)} (${p.daysCount}d)${p.isSummerPeriod ? ' [V]' : ''}`
@@ -120,7 +120,7 @@ export function exportVacationsPdf(
         `${c.remainingDays} d`,
         fmtPeriod(p1),
         fmtPeriod(p2),
-        fmtPeriod(p3),
+        p3List.length > 0 ? p3List.map(fmtPeriod).join('\n') : '—',
       ]);
     }
   };

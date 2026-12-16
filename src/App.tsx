@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import {
   Collaborator,
   CollaboratorSalesPopupData,
@@ -14,16 +14,43 @@ import { getTodayDateString } from './utils/date.ts';
 import { Navbar } from './components/Navbar.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { TasksView } from './components/TasksView.tsx';
-import { StocksView } from './components/StocksView.tsx';
-import { PdeView } from './components/PdeView.tsx';
-import { DailyReportView } from './components/DailyReportView.tsx';
-import { AdminView } from './components/AdminView.tsx';
-import { SalesView } from './components/SalesView.tsx';
-import { SalesPopupModal } from './components/SalesPopupModal.tsx';
-import { VacationsView } from './components/VacationsView.tsx';
-import { ChfVacationsView } from './components/ChfVacationsView.tsx';
-import { VacationBookingModal } from './components/VacationBookingModal.tsx';
 import { Leaf } from 'lucide-react';
+
+// Code-splitting: carregar abas secundárias e bibliotecas pesadas (PDF/Excel) apenas quando acedidas
+const StocksView = lazy(() =>
+  import('./components/StocksView.tsx').then(m => ({ default: m.StocksView }))
+);
+const PdeView = lazy(() =>
+  import('./components/PdeView.tsx').then(m => ({ default: m.PdeView }))
+);
+const DailyReportView = lazy(() =>
+  import('./components/DailyReportView.tsx').then(m => ({ default: m.DailyReportView }))
+);
+const AdminView = lazy(() =>
+  import('./components/AdminView.tsx').then(m => ({ default: m.AdminView }))
+);
+const SalesView = lazy(() =>
+  import('./components/SalesView.tsx').then(m => ({ default: m.SalesView }))
+);
+const VacationsView = lazy(() =>
+  import('./components/VacationsView.tsx').then(m => ({ default: m.VacationsView }))
+);
+const ChfVacationsView = lazy(() =>
+  import('./components/ChfVacationsView.tsx').then(m => ({ default: m.ChfVacationsView }))
+);
+const SalesPopupModal = lazy(() =>
+  import('./components/SalesPopupModal.tsx').then(m => ({ default: m.SalesPopupModal }))
+);
+const VacationBookingModal = lazy(() =>
+  import('./components/VacationBookingModal.tsx').then(m => ({ default: m.VacationBookingModal }))
+);
+
+const TabLoadingFallback = () => (
+  <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 flex items-center justify-center text-sm text-on-surface-muted gap-2.5">
+    <div className="w-4 h-4 rounded-full border-2 border-line border-t-primary animate-spin" />
+    <span>A carregar vista...</span>
+  </div>
+);
 
 interface AvailableDate {
   date: string;
@@ -66,14 +93,24 @@ export default function App() {
     checkSession();
   }, []);
 
-  const loadDates = async (preferredDate?: string, preserveCurrent = false) => {
-    try {
-      const dates = await api.getAvailableDates();
+  const lastSalesPopupCheckRef = useRef(0);
+  const lastVacationPopupCheckRef = useRef(0);
+
+  const applyAvailableDates = useCallback(
+    (dates: AvailableDate[], preferredDate?: string, preserveCurrent = false) => {
       const today = getTodayDateString();
-      let finalDates = [...dates];
+      const finalDates = [...dates];
 
       if (!finalDates.some(d => d.date === today)) {
-        const weekdayNames = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
+        const weekdayNames = [
+          'Domingo',
+          'Segunda-feira',
+          'Terça-feira',
+          'Quarta-feira',
+          'Quinta-feira',
+          'Sexta-feira',
+          'Sábado',
+        ];
         const [year, month, day] = today.split('-').map(Number);
         const d = new Date(year, month - 1, day);
         const dayOfWeek = weekdayNames[d.getDay()];
@@ -87,7 +124,8 @@ export default function App() {
         return;
       }
 
-      if (preserveCurrent && finalDates.some(d => d.date === selectedDate)) {
+      if (preserveCurrent) {
+        setSelectedDate(prev => (finalDates.some(d => d.date === prev) ? prev : today));
         return;
       }
 
@@ -96,10 +134,21 @@ export default function App() {
       } else if (finalDates.length > 0) {
         setSelectedDate(finalDates[0].date);
       }
-    } catch (err) {
-      console.error('Erro ao carregar datas:', err);
-    }
-  };
+    },
+    []
+  );
+
+  const loadDates = useCallback(
+    async (preferredDate?: string, preserveCurrent = false) => {
+      try {
+        const dates = await api.getAvailableDates();
+        applyAvailableDates(dates, preferredDate, preserveCurrent);
+      } catch (err) {
+        console.error('Erro ao carregar datas:', err);
+      }
+    },
+    [applyAvailableDates]
+  );
 
   const checkSession = async () => {
     setIsCheckingAuth(true);
@@ -107,13 +156,13 @@ export default function App() {
       if (api.getToken()) {
         const res = await api.getMe();
         setCurrentUser(res.user);
-        if (res.user.role === 'GESTOR_STOCKS_PDE') {
-          setActiveTab('stocks');
+        setActiveTab(res.user.role === 'GESTOR_STOCKS_PDE' ? 'stocks' : 'tarefas');
+        if (Array.isArray(res.availableDates)) {
+          applyAvailableDates(res.availableDates);
         } else {
-          setActiveTab('tarefas');
+          setSelectedDate(getTodayDateString());
+          void loadDates();
         }
-        setSelectedDate(getTodayDateString());
-        await loadDates();
       }
     } catch (err) {
       api.clearToken();
@@ -123,15 +172,15 @@ export default function App() {
     }
   };
 
-  const handleLoginSuccess = async (user: Collaborator) => {
+  const handleLoginSuccess = (user: Collaborator, initialDates?: AvailableDate[]) => {
     setCurrentUser(user);
-    if (user.role === 'GESTOR_STOCKS_PDE') {
-      setActiveTab('stocks');
+    setActiveTab(user.role === 'GESTOR_STOCKS_PDE' ? 'stocks' : 'tarefas');
+    if (Array.isArray(initialDates)) {
+      applyAvailableDates(initialDates);
     } else {
-      setActiveTab('tarefas');
+      setSelectedDate(getTodayDateString());
+      void loadDates();
     }
-    setSelectedDate(getTodayDateString());
-    await loadDates();
   };
 
   const handleLogout = async () => {
@@ -142,28 +191,34 @@ export default function App() {
     setActiveTab('tarefas');
   };
 
-  const checkCollaboratorSalesPopup = useCallback(async (signal?: AbortSignal) => {
-    if (!currentUser || currentUser.role !== 'COLABORADOR') return;
-    try {
-      const res = await api.getSalesPopup(false, signal);
-      if (res.shouldShow && res.popup) {
-        setSalesPopupData(prev => {
-          if (
-            prev &&
-            prev.saleDate === res.popup!.saleDate &&
-            prev.saleUpdatedAt === res.popup!.saleUpdatedAt
-          ) {
-            return prev;
-          }
-          return res.popup;
-        });
+  const checkCollaboratorSalesPopup = useCallback(
+    async (signal?: AbortSignal, force = false) => {
+      if (!currentUser || currentUser.role !== 'COLABORADOR') return;
+      const now = Date.now();
+      if (!force && now - lastSalesPopupCheckRef.current < 120_000) return;
+      lastSalesPopupCheckRef.current = now;
+      try {
+        const res = await api.getSalesPopup(false, signal);
+        if (res.shouldShow && res.popup) {
+          setSalesPopupData(prev => {
+            if (
+              prev &&
+              prev.saleDate === res.popup!.saleDate &&
+              prev.saleUpdatedAt === res.popup!.saleUpdatedAt
+            ) {
+              return prev;
+            }
+            return res.popup;
+          });
+        }
+      } catch (err) {
+        if (!api.isAbortError(err)) {
+          console.warn('Erro ao verificar pop-up diário de vendas:', err);
+        }
       }
-    } catch (err) {
-      if (!api.isAbortError(err)) {
-        console.warn('Erro ao verificar pop-up diário de vendas:', err);
-      }
-    }
-  }, [currentUser]);
+    },
+    [currentUser]
+  );
 
   useEffect(() => {
     if (!currentUser || currentUser.role !== 'COLABORADOR') {
@@ -172,17 +227,18 @@ export default function App() {
     }
 
     const controller = new AbortController();
-    void checkCollaboratorSalesPopup(controller.signal);
+    lastSalesPopupCheckRef.current = 0;
+    void checkCollaboratorSalesPopup(controller.signal, true);
 
     const interval = window.setInterval(() => {
       if (!document.hidden) {
-        void checkCollaboratorSalesPopup();
+        void checkCollaboratorSalesPopup(undefined, false);
       }
-    }, 60_000);
+    }, 300_000);
 
     const handleVisibilityChange = () => {
       if (!document.hidden) {
-        void checkCollaboratorSalesPopup();
+        void checkCollaboratorSalesPopup(undefined, false);
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -207,23 +263,29 @@ export default function App() {
     }
   };
 
-  const checkCollaboratorVacationPopup = useCallback(async (signal?: AbortSignal) => {
-    if (!currentUser || currentUser.role === 'GESTOR_STOCKS_PDE' || currentUser.role === 'ADMIN') {
-      return;
-    }
-    try {
-      const res = await api.getVacationPopup(undefined, signal);
-      if (res.shouldShow && res.phase && res.collaborator && res.overview) {
-        setVacationPopup(res);
-      } else {
-        setVacationPopup(null);
+  const checkCollaboratorVacationPopup = useCallback(
+    async (signal?: AbortSignal, force = false) => {
+      if (!currentUser || currentUser.role === 'GESTOR_STOCKS_PDE' || currentUser.role === 'ADMIN') {
+        return;
       }
-    } catch (err) {
-      if (!api.isAbortError(err)) {
-        console.warn('Erro ao verificar pop-up diário de férias:', err);
+      const now = Date.now();
+      if (!force && now - lastVacationPopupCheckRef.current < 120_000) return;
+      lastVacationPopupCheckRef.current = now;
+      try {
+        const res = await api.getVacationPopup(undefined, signal);
+        if (res.shouldShow && res.phase && res.collaborator && res.overview) {
+          setVacationPopup(res);
+        } else {
+          setVacationPopup(null);
+        }
+      } catch (err) {
+        if (!api.isAbortError(err)) {
+          console.warn('Erro ao verificar pop-up diário de férias:', err);
+        }
       }
-    }
-  }, [currentUser]);
+    },
+    [currentUser]
+  );
 
   useEffect(() => {
     if (!currentUser || currentUser.role === 'GESTOR_STOCKS_PDE' || currentUser.role === 'ADMIN') {
@@ -232,11 +294,12 @@ export default function App() {
     }
 
     const controller = new AbortController();
-    void checkCollaboratorVacationPopup(controller.signal);
+    lastVacationPopupCheckRef.current = 0;
+    void checkCollaboratorVacationPopup(controller.signal, true);
 
     const handleVisibilityChange = () => {
       if (!document.hidden) {
-        void checkCollaboratorVacationPopup();
+        void checkCollaboratorVacationPopup(undefined, false);
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -338,46 +401,50 @@ export default function App() {
           <TasksView currentUser={currentUser} selectedDate={selectedDate} />
         )}
 
-        {activeTab === 'stocks' && (
-          <StocksView currentUser={currentUser} selectedDate={selectedDate} />
-        )}
+        <Suspense fallback={<TabLoadingFallback />}>
+          {activeTab === 'stocks' && (
+            <StocksView currentUser={currentUser} selectedDate={selectedDate} />
+          )}
 
-        {activeTab === 'pde' && (
-          <PdeView currentUser={currentUser} selectedDate={selectedDate} />
-        )}
+          {activeTab === 'pde' && (
+            <PdeView currentUser={currentUser} selectedDate={selectedDate} />
+          )}
 
-        {activeTab === 'relatorio' && (currentUser.role === 'ADMIN' || currentUser.role === 'ADMIN_2') && (
-          <DailyReportView currentUser={currentUser} selectedDate={selectedDate} />
-        )}
+          {activeTab === 'relatorio' && (currentUser.role === 'ADMIN' || currentUser.role === 'ADMIN_2') && (
+            <DailyReportView currentUser={currentUser} selectedDate={selectedDate} />
+          )}
 
-        {activeTab === 'vendas' && currentUser.role !== 'GESTOR_STOCKS_PDE' && (
-          <SalesView currentUser={currentUser} />
-        )}
+          {activeTab === 'vendas' && currentUser.role !== 'GESTOR_STOCKS_PDE' && (
+            <SalesView currentUser={currentUser} />
+          )}
 
-        {activeTab === 'ferias' && currentUser.role !== 'GESTOR_STOCKS_PDE' && (
-          <VacationsView currentUser={currentUser} />
-        )}
+          {activeTab === 'ferias' && currentUser.role !== 'GESTOR_STOCKS_PDE' && (
+            <VacationsView currentUser={currentUser} />
+          )}
 
-        {activeTab === 'ferias_chf' && currentUser.role === 'ADMIN_2' && (
-          <ChfVacationsView currentUser={currentUser} />
-        )}
+          {activeTab === 'ferias_chf' && currentUser.role === 'ADMIN_2' && (
+            <ChfVacationsView currentUser={currentUser} />
+          )}
 
-        {activeTab === 'admin' && currentUser.role === 'ADMIN' && (
-          <AdminView
-            currentUser={currentUser}
-            selectedDate={selectedDate}
-            onWeekAdded={preferredDate => loadDates(preferredDate, true)}
-          />
-        )}
+          {activeTab === 'admin' && currentUser.role === 'ADMIN' && (
+            <AdminView
+              currentUser={currentUser}
+              selectedDate={selectedDate}
+              onWeekAdded={preferredDate => loadDates(preferredDate, true)}
+            />
+          )}
+        </Suspense>
       </main>
 
       {/* Pop-up Diário Obrigatório de Vendas (Colaboradores) */}
       {currentUser.role === 'COLABORADOR' && salesPopupData && (
-        <SalesPopupModal
-          data={salesPopupData}
-          onClose={handleCloseSalesPopup}
-          isClosing={isClosingSalesPopup}
-        />
+        <Suspense fallback={null}>
+          <SalesPopupModal
+            data={salesPopupData}
+            onClose={handleCloseSalesPopup}
+            isClosing={isClosingSalesPopup}
+          />
+        </Suspense>
       )}
 
       {/* Pop-up Diário de Marcação de Férias 2027 (Fases 1, 2 e 3 — Colaboradores Efetivos) */}
@@ -386,16 +453,18 @@ export default function App() {
         vacationPopup.phase &&
         vacationPopup.collaborator &&
         vacationPopup.overview && (
-          <VacationBookingModal
-            overview={vacationPopup.overview}
-            phase={vacationPopup.phase}
-            collaborator={vacationPopup.collaborator}
-            onBooked={() => {
-              setVacationPopup(null);
-            }}
-            onClose={handleCloseVacationPopup}
-            isClosing={isClosingVacationPopup}
-          />
+          <Suspense fallback={null}>
+            <VacationBookingModal
+              overview={vacationPopup.overview}
+              phase={vacationPopup.phase}
+              collaborator={vacationPopup.collaborator}
+              onBooked={() => {
+                setVacationPopup(null);
+              }}
+              onClose={handleCloseVacationPopup}
+              isClosing={isClosingVacationPopup}
+            />
+          </Suspense>
         )}
 
       {/* Rodapé Operacional */}

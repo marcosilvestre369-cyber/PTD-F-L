@@ -138,27 +138,6 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
   );
 
   useEffect(() => {
-    if (!canViewAll) return;
-    const controller = new AbortController();
-    api.getCollaborators(controller.signal)
-      .then(list => {
-        const workers = list.filter(
-          c => c.role !== 'ADMIN' && c.role !== 'ADMIN_2' && c.role !== 'GESTOR_STOCKS_PDE' && c.status === 'ATIVO'
-        );
-        setCollaborators(list);
-        if (workers.length > 0 && !addColabNumber) {
-          setAddColabNumber(workers[0].mecanographicNumber);
-        }
-      })
-      .catch(err => {
-        if (!api.isAbortError(err)) {
-          console.error(err);
-        }
-      });
-    return () => controller.abort();
-  }, [canViewAll]);
-
-  useEffect(() => {
     if (!canViewAll) {
       setSelectedCollaboratorNumber(currentUser.mecanographicNumber);
     }
@@ -169,31 +148,38 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
     setError(null);
     try {
       const isViewingAll = canViewAll && selectedCollaboratorNumber === 'TODOS';
-      const targetColab = isViewingAll ? undefined : (canViewAll ? selectedCollaboratorNumber : currentUser.mecanographicNumber);
+      const targetColab = isViewingAll
+        ? undefined
+        : canViewAll
+        ? selectedCollaboratorNumber
+        : currentUser.mecanographicNumber;
+      const needCollaborators = canViewAll && collaborators.length === 0;
 
-      if (isViewingAll) {
-        const [fetchedTasks, fetchedShifts, fetchedPerf] = await Promise.all([
-          api.getTasks(selectedDate, undefined, signal),
-          api.getAllShiftsForDate(selectedDate, signal),
-          api.getTaskPerformance(selectedDate, undefined, signal),
-        ]);
-        setTasks(fetchedTasks);
-        setAllShifts(fetchedShifts);
-        setMeal(null);
-        setShiftStatus(null);
-        setPerformance(fetchedPerf);
-      } else if (targetColab) {
-        const [fetchedTasks, fetchedMeal, fetchedShift, fetchedPerf] = await Promise.all([
-          api.getTasks(selectedDate, targetColab, signal),
-          api.getMeal(selectedDate, targetColab, signal),
-          api.getShiftStatus(selectedDate, targetColab, signal),
-          api.getTaskPerformance(selectedDate, targetColab, signal),
-        ]);
-        setTasks(fetchedTasks);
-        setMeal(fetchedMeal);
-        setShiftStatus(fetchedShift);
-        setAllShifts([]);
-        setPerformance(fetchedPerf);
+      const data = await api.getTasksBootstrap(
+        selectedDate,
+        targetColab,
+        needCollaborators,
+        signal
+      );
+
+      setTasks(data.tasks);
+      setMeal(data.meal);
+      setShiftStatus(data.shiftStatus);
+      setAllShifts(data.allShifts);
+      setPerformance(data.performance);
+
+      if (data.collaborators) {
+        const workers = data.collaborators.filter(
+          c =>
+            c.role !== 'ADMIN' &&
+            c.role !== 'ADMIN_2' &&
+            c.role !== 'GESTOR_STOCKS_PDE' &&
+            c.status === 'ATIVO'
+        );
+        setCollaborators(data.collaborators);
+        if (workers.length > 0 && !addColabNumber) {
+          setAddColabNumber(workers[0].mecanographicNumber);
+        }
       }
     } catch (err: any) {
       if (api.isAbortError(err)) return;

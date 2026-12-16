@@ -127,11 +127,12 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
   // Edição inline de dias de direito e duplo clique no calendário (Admin)
   const [savingColabId, setSavingColabId] = useState<string | null>(null);
   const [deletingPeriodId, setDeletingPeriodId] = useState<string | null>(null);
-  const [busyCellKey, setBusyCellKey] = useState<string | null>(null);
+  const [busyCellKeys, setBusyCellKeys] = useState<Set<string>>(() => new Set());
 
-  // Controlo de duplo toque em ecrãs táteis e proteção contra duplo disparo
+  // Controlo de duplo toque em ecrãs táteis, proteção contra duplo disparo e fila sequencial
   const lastTouchTapRef = useRef<{ key: string; ts: number } | null>(null);
   const lastToggleRef = useRef<{ key: string; ts: number } | null>(null);
+  const toggleQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   // Modais de marcação, edição e pré-visualização (apenas Administrador)
   const [bookingState, setBookingState] = useState<{
@@ -240,44 +241,56 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
     return null;
   };
 
-  const handleToggleDay = async (colab: VacationCollaboratorSummary, dateIso: string) => {
+  const handleToggleDay = (colab: VacationCollaboratorSummary, dateIso: string) => {
     if (!isAdmin) return;
     const cellKey = `${colab.mecanographicNumber}:${dateIso}`;
     const now = Date.now();
     if (
       lastToggleRef.current &&
       lastToggleRef.current.key === cellKey &&
-      now - lastToggleRef.current.ts < 450
+      now - lastToggleRef.current.ts < 350
     ) {
       return;
     }
-    if (busyCellKey) return;
 
     lastToggleRef.current = { key: cellKey, ts: now };
-    setBusyCellKey(cellKey);
+    setBusyCellKeys(prev => {
+      const next = new Set(prev);
+      next.add(cellKey);
+      return next;
+    });
     setFeedback(null);
 
-    try {
-      const res = await api.toggleCollaboratorVacationDay({
-        collaboratorNumber: colab.mecanographicNumber,
-        date: dateIso,
+    toggleQueueRef.current = toggleQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        try {
+          const res = await api.toggleCollaboratorVacationDay({
+            collaboratorNumber: colab.mecanographicNumber,
+            date: dateIso,
+          });
+          setOverview(res.overview);
+          setFeedback({
+            success: true,
+            text:
+              res.action === 'ADD'
+                ? `Férias marcadas: ${colab.name} · ${formatDatePt(dateIso)}.`
+                : `Dia de férias removido: ${colab.name} · ${formatDatePt(dateIso)}.`,
+          });
+        } catch (err: any) {
+          setFeedback({
+            success: false,
+            text: err.message || 'Não foi possível atualizar o dia de férias.',
+          });
+        } finally {
+          setBusyCellKeys(prev => {
+            if (!prev.has(cellKey)) return prev;
+            const next = new Set(prev);
+            next.delete(cellKey);
+            return next;
+          });
+        }
       });
-      setOverview(res.overview);
-      setFeedback({
-        success: true,
-        text:
-          res.action === 'ADD'
-            ? `Férias marcadas: ${colab.name} · ${formatDatePt(dateIso)}.`
-            : `Dia de férias removido: ${colab.name} · ${formatDatePt(dateIso)}.`,
-      });
-    } catch (err: any) {
-      setFeedback({
-        success: false,
-        text: err.message || 'Não foi possível atualizar o dia de férias.',
-      });
-    } finally {
-      setBusyCellKey(null);
-    }
   };
 
   const handleCellTouchEnd = (
@@ -502,7 +515,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                 const vacPeriod = vacDateToPeriod.get(d.iso);
                 const isRest = restSet.has(d.iso);
                 const cellKey = `${c.mecanographicNumber}:${d.iso}`;
-                const isCellBusy = busyCellKey === cellKey;
+                const isCellBusy = busyCellKeys.has(cellKey);
                 const blockedByOther =
                   !vacPeriod && !d.holidayName && !d.isEasterBlocked && !isRest && !d.isOutsideWindow
                     ? getSameShiftBlocker(c, d.iso)
@@ -516,28 +529,33 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                 if (vacPeriod) {
                   cellClass = 'bg-success text-white font-bold';
                   cellCode = 'F';
-                  cellTitle = `${c.name} · ${formatDatePt(d.iso)} — FÉRIAS (${vacPeriod.phase}.ª Fase: ${formatDateShort(vacPeriod.startDate)} a ${formatDateShort(vacPeriod.endDate)}, ${vacPeriod.daysCount} dias)${isAdmin ? ' — Duplo clique para remover' : ''}`;
+                  cellTitle = `${c.name} · ${formatDatePt(d.iso)} — FÉRIAS (${formatDateShort(vacPeriod.startDate)} a ${formatDateShort(vacPeriod.endDate)}, ${vacPeriod.daysCount} dias)${isAdmin ? ' — Duplo clique para apagar' : ''}`;
                   isInteractiveHighlight = true;
                 } else if (d.holidayName) {
                   cellClass = 'bg-amber-tint text-amber-ink font-bold';
                   cellCode = 'FR';
                   cellTitle = `${formatDatePt(d.iso)} — Feriado Oficial: ${d.holidayName}${isRest ? ' (também coincide com folga)' : ''}`;
+                } else if (isRest) {
+                  cellClass = d.isEasterBlocked
+                    ? 'bg-danger-tint text-danger-ink font-bold'
+                    : 'bg-surface-container text-on-surface-muted font-semibold';
+                  cellCode = 'FL';
+                  cellTitle = `${c.name} · ${formatDatePt(d.iso)} — Folga (ciclo 6 semanas)${d.isEasterBlocked ? ' · Semana da Páscoa' : ''}`;
                 } else if (d.isEasterBlocked) {
                   cellClass = 'bg-danger-tint text-danger-ink font-bold';
-                  cellCode = isRest ? 'FL' : 'P';
-                  cellTitle = `${formatDatePt(d.iso)} — Semana da Páscoa 2027 (Marcação Bloqueada)${isRest ? ' · Folga' : ''}`;
-                } else if (isRest) {
-                  cellClass = 'bg-surface-container text-on-surface-muted font-semibold';
-                  cellCode = 'FL';
-                  cellTitle = `${c.name} · ${formatDatePt(d.iso)} — Folga (ciclo 6 semanas)`;
+                  cellCode = 'P';
+                  cellTitle = `${formatDatePt(d.iso)} — Semana da Páscoa 2027${isAdmin ? ' (duplo clique para marcar férias)' : ' (Marcação Bloqueada)'}`;
+                  isInteractiveHighlight = isAdmin;
                 } else if (d.isOutsideWindow) {
                   cellClass = 'bg-surface-container/50 text-on-surface-subtle/40';
                   cellCode = '·';
-                  cellTitle = `${formatDatePt(d.iso)} — Fora do período permitido (16/02/2027 a 21/11/2027)`;
+                  cellTitle = `${formatDatePt(d.iso)} — ${isAdmin ? 'Duplo clique para marcar férias' : 'Fora do período permitido (16/02/2027 a 21/11/2027)'}`;
+                  isInteractiveHighlight = isAdmin;
                 } else if (blockedByOther) {
                   cellClass = 'bg-surface-container/60 text-on-surface-subtle/70';
                   cellCode = '×';
-                  cellTitle = `${formatDatePt(d.iso)} — Indisponível (${blockedByOther} já tem férias no ${c.shift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde'})`;
+                  cellTitle = `${formatDatePt(d.iso)} — ${blockedByOther} tem férias no ${c.shift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde'}${isAdmin ? ' (duplo clique para marcar férias)' : ''}`;
+                  isInteractiveHighlight = isAdmin;
                 } else {
                   isInteractiveHighlight = true;
                 }
@@ -546,7 +564,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                   isAdmin && isInteractiveHighlight
                     ? vacPeriod
                       ? 'hover:brightness-110 cursor-pointer'
-                      : 'hover:bg-primary/15 hover:text-primary/60 cursor-pointer'
+                      : 'hover:bg-primary/15 hover:text-primary hover:ring-1 hover:ring-primary/40 cursor-pointer'
                     : isAdmin
                     ? 'cursor-not-allowed'
                     : '';
@@ -993,7 +1011,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
             </div>
             {isAdmin && (
               <span className="text-[11px] text-primary font-medium">
-                Duplo clique num dia disponível para marcar férias ou num dia marcado (F) para remover/ajustar. Use o lápis/mais para editar por quinzena.
+                Duplo clique no quadrado de qualquer dia útil para adicionar ou apagar férias (respeitando o limite de dias do colaborador, sem folgas nem feriados).
               </span>
             )}
           </div>
@@ -1025,7 +1043,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                   <th className="py-2.5 px-3.5 text-center">Direito</th>
                   <th className="py-2.5 px-3.5 text-center">Marcados</th>
                   <th className="py-2.5 px-3.5 text-center">Restam</th>
-                  <th className="py-2.5 px-3.5">Períodos Marcados (Máx. 3)</th>
+                  <th className="py-2.5 px-3.5">Períodos Marcados</th>
                   {isAdmin && <th className="py-2.5 px-3.5 text-right">Gestão</th>}
                 </tr>
               </thead>
@@ -1158,6 +1176,10 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                                   <Plus className="w-3.5 h-3.5 text-primary" />
                                   <span>Marcar</span>
                                 </button>
+                              ) : c.remainingDays > 0 ? (
+                                <span className="text-[11px] font-medium text-primary">
+                                  Restam {c.remainingDays}d (mapa)
+                                </span>
                               ) : (
                                 <span className="text-[11px] font-semibold text-success-ink">
                                   Completo

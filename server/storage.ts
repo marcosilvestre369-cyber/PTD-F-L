@@ -95,22 +95,30 @@ import {
   REMOVED_COLLABORATOR_IDS,
 } from './initialData.ts';
 import {
+  ALL_SYNC_COLLECTIONS,
   syncAllToFirestore,
   syncDocument,
   deleteDocument,
   syncDocumentsBatch,
   deleteDocumentsBatch,
   deleteDocumentsByField,
-  loadAllFromFirestore,
+  fetchFirestoreSyncMeta,
+  updateFirestoreSyncMeta,
+  loadCollectionsFromFirestore,
   loadAuditsFromFirestore,
   loadPendingGestorDataREventsFromFirestore,
   loadProcessedGestorDataREventsFromFirestore,
+  subscribePendingGestorDataREvents,
   markGestorDataREventProcessedInFirestore,
   hasExternalGestorDataRFirebaseConfig,
   getFirebaseConfigInfo,
   isFirestoreInQuotaBackoff,
 } from './firebaseSync.ts';
-import type { DailyStatistic } from './firebaseSync.ts';
+import type {
+  DailyStatistic,
+  SyncCollectionName,
+  FirestoreGestorDataREventDoc,
+} from './firebaseSync.ts';
 
 export interface LisbonDateTimeParts {
   dateStr: string;
@@ -123,17 +131,19 @@ export interface LisbonDateTimeParts {
   isoDay: number; // 1 = Segunda ... 7 = Domingo
 }
 
+const LISBON_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Lisbon',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
 export function getLisbonDateTimeParts(now: Date = new Date()): LisbonDateTimeParts {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Europe/Lisbon',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
+  const formatter = LISBON_DATE_TIME_FORMATTER;
   const parts = formatter.formatToParts(now);
   const map: Record<string, string> = {};
   for (const p of parts) {
@@ -262,10 +272,15 @@ interface AppStore {
   vacationPopupAcks: VacationPopupAck[];
   chfVacationRecords: ChfVacationRecord[];
   deletedImportIds?: string[];
+  firestoreSyncMeta?: {
+    collections: Partial<Record<SyncCollectionName, string>>;
+    lastFullSyncAt?: string;
+  };
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DATA_FILE = path.join(DATA_DIR, 'store.json');
+const SYNC_META_FULL_REFRESH_MS = 24 * 60 * 60 * 1000;
 
 class StorageManager {
   private store: AppStore;
@@ -279,6 +294,18 @@ class StorageManager {
   private deadlineSweepTimer: ReturnType<typeof setInterval> | null = null;
   private lastDeadlineSweepMinute = '';
   private isFlushingPending = false;
+  private readonly instanceId = `srv-${Math.random().toString(36).slice(2, 10)}`;
+  private dataRevision = 0;
+  private performanceCache = new Map<string, TaskPerformanceResponse>();
+  private principalAutoCheckCache = new Map<string, 'DONE' | 'NONE'>();
+  private dirtySyncMetaCollections = new Set<SyncCollectionName>();
+  private syncMetaFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private isSavingDisk = false;
+  private needsSaveAgain = false;
+  private gestorDataRUnsubscribe: (() => void) | null = null;
+  private gestorDataRListenerActive = false;
+  private processingGestorEventIds = new Set<string>();
 
   constructor() {
     this.store = {
@@ -300,16 +327,105 @@ class StorageManager {
       deletedImportIds: [],
     };
     this.init();
+    this.registerShutdownFlush();
+  }
+
+  private registerShutdownFlush(): void {
+    const flushNow = () => {
+      if (this.saveTimer) {
+        clearTimeout(this.saveTimer);
+        this.saveTimer = null;
+        this.writeStoreSync();
+      }
+      if (this.gestorDataRUnsubscribe) {
+        try {
+          this.gestorDataRUnsubscribe();
+        } catch {
+          // ignore
+        }
+        this.gestorDataRUnsubscribe = null;
+        this.gestorDataRListenerActive = false;
+      }
+    };
+    process.once('beforeExit', flushNow);
+    process.once('SIGTERM', () => {
+      flushNow();
+      process.exit(0);
+    });
+    process.once('SIGINT', () => {
+      flushNow();
+      process.exit(0);
+    });
+  }
+
+  private bumpDataRevision(clearPrincipalCache = false): void {
+    this.dataRevision += 1;
+    if (this.performanceCache.size > 0) {
+      this.performanceCache.clear();
+    }
+    if (clearPrincipalCache && this.principalAutoCheckCache.size > 0) {
+      this.principalAutoCheckCache.clear();
+    }
+  }
+
+  private isSyncCollectionName(name: string): name is SyncCollectionName {
+    return (ALL_SYNC_COLLECTIONS as readonly string[]).includes(name);
+  }
+
+  private noteCollectionSyncedToFirestore(collection: string): void {
+    if (!this.isSyncCollectionName(collection)) return;
+    const nowIso = new Date().toISOString();
+    if (!this.store.firestoreSyncMeta) {
+      this.store.firestoreSyncMeta = { collections: {} };
+    }
+    this.store.firestoreSyncMeta.collections[collection] = nowIso;
+    this.dirtySyncMetaCollections.add(collection);
+
+    if (!this.syncMetaFlushTimer) {
+      this.syncMetaFlushTimer = setTimeout(() => {
+        this.syncMetaFlushTimer = null;
+        void this.flushSyncMetaToFirestore();
+      }, 8_000);
+      if (typeof (this.syncMetaFlushTimer as any).unref === 'function') {
+        (this.syncMetaFlushTimer as any).unref();
+      }
+    }
+  }
+
+  private async flushSyncMetaToFirestore(): Promise<void> {
+    if (this.dirtySyncMetaCollections.size === 0) return;
+    if (isFirestoreInQuotaBackoff()) return;
+    const cols = Array.from(this.dirtySyncMetaCollections);
+    this.dirtySyncMetaCollections.clear();
+
+    const patch: Partial<Record<SyncCollectionName, string>> = {};
+    const localCols = this.store.firestoreSyncMeta?.collections || {};
+    const fallbackIso = new Date().toISOString();
+    for (const col of cols) {
+      patch[col] = localCols[col] || fallbackIso;
+    }
+
+    const ok = await updateFirestoreSyncMeta(patch, this.instanceId);
+    if (!ok) {
+      for (const col of cols) {
+        this.dirtySyncMetaCollections.add(col);
+      }
+    } else {
+      this.save();
+    }
   }
 
   public async ready(): Promise<void> {
+    // Se já temos cache local em disco (store.json), esperar no máximo 800ms pela verificação sentinela
+    // para que o login seja instantâneo mesmo em arranques a frio no Hostinger.
+    const maxWaitMs = this.hadLocalStore ? 800 : 8000;
     await Promise.race([
       this.hydrationPromise,
-      new Promise<void>(resolve => setTimeout(resolve, 6000)),
+      new Promise<void>(resolve => setTimeout(resolve, maxWaitMs)),
     ]);
   }
 
-  private async waitBrieflyForFirestore(ops: Promise<any>, maxMs = 8000): Promise<void> {
+  private async waitBrieflyForFirestore(ops: Promise<any>, maxMs = 1500): Promise<void> {
     try {
       await Promise.race([
         ops.catch(err => console.warn('[Firebase] Aviso de sincronização em background:', err)),
@@ -393,6 +509,7 @@ class StorageManager {
     const key = `${collection}:${id}`;
     this.mutatedKeys.add(key);
     this.pendingSyncDeletes.delete(key);
+    this.bumpDataRevision(collection === 'tasks' || collection === 'imports');
     const snapshot = JSON.parse(JSON.stringify(data));
     const ok = await syncDocument(collection, id, snapshot);
     if (!ok) {
@@ -400,6 +517,7 @@ class StorageManager {
       this.schedulePendingFlush();
     } else {
       this.pendingSyncUpserts.delete(key);
+      this.noteCollectionSyncedToFirestore(collection);
     }
   }
 
@@ -408,6 +526,7 @@ class StorageManager {
     items: Array<{ id: string } & Record<string, any>>
   ): Promise<void> {
     if (!items || items.length === 0) return;
+    this.bumpDataRevision(collection === 'tasks' || collection === 'imports');
     const snapshots = items.map(item => {
       const key = `${collection}:${item.id}`;
       this.mutatedKeys.add(key);
@@ -427,6 +546,7 @@ class StorageManager {
       for (const s of snapshots) {
         this.pendingSyncUpserts.delete(s.key);
       }
+      this.noteCollectionSyncedToFirestore(collection);
     }
   }
 
@@ -434,6 +554,7 @@ class StorageManager {
     const key = `${collection}:${id}`;
     this.mutatedKeys.add(key);
     this.pendingSyncUpserts.delete(key);
+    this.bumpDataRevision(collection === 'tasks' || collection === 'imports');
     const ok = await deleteDocument(collection, id);
     if (!ok) {
       this.pendingSyncDeletes.set(key, { collection, id });
@@ -441,6 +562,7 @@ class StorageManager {
       return false;
     } else {
       this.pendingSyncDeletes.delete(key);
+      this.noteCollectionSyncedToFirestore(collection);
       return true;
     }
   }
@@ -448,6 +570,7 @@ class StorageManager {
   private async removeBatchFromFirestore(collection: string, ids: string[]): Promise<boolean> {
     const uniqueIds = Array.from(new Set((ids || []).filter(Boolean)));
     if (uniqueIds.length === 0) return true;
+    this.bumpDataRevision(collection === 'tasks' || collection === 'imports');
     for (const id of uniqueIds) {
       const key = `${collection}:${id}`;
       this.mutatedKeys.add(key);
@@ -465,6 +588,7 @@ class StorageManager {
     for (const id of uniqueIds) {
       this.pendingSyncDeletes.delete(`${collection}:${id}`);
     }
+    this.noteCollectionSyncedToFirestore(collection);
     return true;
   }
 
@@ -1007,6 +1131,11 @@ class StorageManager {
 
     const lisbon = getLisbonDateTimeParts(now);
     const todayStr = lisbon.dateStr;
+    const cacheKey = `${mec}:${todayStr}`;
+    const cached = this.principalAutoCheckCache.get(cacheKey);
+    if (cached === 'DONE' || cached === 'NONE') {
+      return { updatedCount: 0, tasks: [] };
+    }
 
     const pendingPrincipalTasks = (this.store.tasks || []).filter(
       t =>
@@ -1017,6 +1146,7 @@ class StorageManager {
     );
 
     if (pendingPrincipalTasks.length === 0) {
+      this.principalAutoCheckCache.set(cacheKey, 'NONE');
       return { updatedCount: 0, tasks: [] };
     }
 
@@ -1047,6 +1177,10 @@ class StorageManager {
       updatedTasks.push(task);
     }
 
+    // Marcar imediatamente em cache para evitar corridas entre pedidos paralelos no arranque
+    this.principalAutoCheckCache.set(cacheKey, 'DONE');
+    this.bumpDataRevision(false);
+
     const updatedIpRecord = this.snapshotLiveDayForIp(mec, todayStr, {
       forceIfRecordExists: true,
     });
@@ -1061,7 +1195,6 @@ class StorageManager {
         .join(', ')}`
     );
 
-    this.save();
     const syncOps: Promise<any>[] = updatedTasks.map(t =>
       this.persistToFirestore('tasks', t.id, t)
     );
@@ -1073,7 +1206,10 @@ class StorageManager {
         })
       );
     }
-    await this.waitBrieflyForFirestore(Promise.all(syncOps));
+    // Persistir no Firestore em background sem bloquear a resposta de login/navegação do utilizador
+    void Promise.all(syncOps).catch(err =>
+      console.warn('[PrincipalAutoMark] Erro ao sincronizar tarefa principal no Firestore:', err)
+    );
 
     return { updatedCount: updatedTasks.length, shift, tasks: updatedTasks };
   }
@@ -2233,9 +2369,12 @@ class StorageManager {
 
   private async hydrateFromFirestore(): Promise<void> {
     let remoteArticlesMap = new Map<string, Article>();
+    let loadedArticlesFromRemote = false;
+    let loadedStatisticsFromRemote = false;
     let hasRemoteSnapshot = false;
     let isRemoteCompletelyEmpty = false;
     let remoteLaunchCleanup: ReturnType<StorageManager['applyOfficialLaunchReset']> | null = null;
+    let initialPendingGestorEvents: FirestoreGestorDataREventDoc[] = [];
     const removedColabRemoteIds = {
       collaborators: new Set<string>(),
       tasks: new Set<string>(),
@@ -2252,12 +2391,61 @@ class StorageManager {
     const legacyIpaIdsToDelete = new Set<string>();
     const staleRemoteImportIds = new Set<string>(this.store.deletedImportIds || []);
     const staleRemoteMealIds: string[] = [];
+    const staleReadNotificationIds: string[] = [];
 
     try {
-      const remote = await loadAllFromFirestore();
+      // Hidratação incremental orientada por sentinela (1 única leitura em arranques quentes!)
+      let collectionsToLoad: SyncCollectionName[] = [...ALL_SYNC_COLLECTIONS];
+      let remoteSyncMeta = null;
+
+      if (this.hadLocalStore && this.store.firestoreSyncMeta?.collections) {
+        remoteSyncMeta = await fetchFirestoreSyncMeta();
+        if (remoteSyncMeta) {
+          const localCols = this.store.firestoreSyncMeta.collections;
+          const lastFullMs = this.store.firestoreSyncMeta.lastFullSyncAt
+            ? Date.parse(this.store.firestoreSyncMeta.lastFullSyncAt)
+            : 0;
+          const isStaleFullSync =
+            !Number.isFinite(lastFullMs) || Date.now() - lastFullMs > SYNC_META_FULL_REFRESH_MS;
+
+          const changedCols: SyncCollectionName[] = [];
+          for (const col of ALL_SYNC_COLLECTIONS) {
+            const remoteTs = remoteSyncMeta.collections[col];
+            const localTs = localCols[col];
+            if (remoteTs && (!localTs || remoteTs > localTs)) {
+              changedCols.push(col);
+            } else if (isStaleFullSync && col !== 'articles') {
+              changedCols.push(col);
+            }
+          }
+          collectionsToLoad = changedCols;
+          if (changedCols.length === 0) {
+            console.log(
+              '[Firebase] Cache local já está sincronizado com a nuvem (1 leitura sentinela; 0 coleções descarregadas).'
+            );
+          } else {
+            console.log(
+              `[Firebase] Hidratação incremental: a carregar apenas coleções alteradas (${changedCols.join(', ')}).`
+            );
+          }
+        }
+      }
+
+      const remote =
+        collectionsToLoad.length > 0
+          ? await loadCollectionsFromFirestore(collectionsToLoad)
+          : null;
+
       if (remote) {
         hasRemoteSnapshot = true;
+        const loadedFullSet = collectionsToLoad.length === ALL_SYNC_COLLECTIONS.length;
+        loadedArticlesFromRemote = remote.loadedCollections.includes('articles');
+        loadedStatisticsFromRemote = remote.loadedCollections.includes('statistics');
+        if (remote.pendingGestorDataREvents && remote.pendingGestorDataREvents.length > 0) {
+          initialPendingGestorEvents = remote.pendingGestorDataREvents;
+        }
         isRemoteCompletelyEmpty =
+          loadedFullSet &&
           (remote.collaborators?.length || 0) === 0 &&
           (remote.articles?.length || 0) === 0 &&
           (remote.tasks?.length || 0) === 0 &&
@@ -2266,7 +2454,9 @@ class StorageManager {
 
         let changed = false;
         const removedSet = new Set(REMOVED_CATALOG_IDS);
-        remoteArticlesMap = new Map((remote.articles || []).map(a => [a.id, a]));
+        if (loadedArticlesFromRemote) {
+          remoteArticlesMap = new Map((remote.articles || []).map(a => [a.id, a]));
+        }
 
         // 1. Colaboradores (preservar edições/adições/remoções guardadas na nuvem, excluindo colaboradores apagados definitivamente)
         if (remote.collaborators && remote.collaborators.length > 0) {
@@ -2424,12 +2614,18 @@ class StorageManager {
           }
         }
 
-        // 7. Notificações (preservar estado "lido" local se já foi marcada como lida e enviar diferença para a nuvem)
+        // 7. Notificações (preservar estado "lido" local e podar notificações lidas com > 30 dias para reduzir leituras)
         if (remote.notifications && remote.notifications.length > 0) {
+          const notifCutoffIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
           const notifMap = new Map(this.store.notifications.map(n => [n.id, n]));
           for (const rn of remote.notifications) {
             if (this.isRemovedCollaborator(rn.recipientNumber)) {
               removedColabRemoteIds.notifications.add(rn.id);
+              continue;
+            }
+            if (rn.read && rn.createdAt && rn.createdAt < notifCutoffIso) {
+              staleReadNotificationIds.push(rn.id);
+              notifMap.delete(rn.id);
               continue;
             }
             if (this.mutatedKeys.has(`notifications:${rn.id}`)) continue;
@@ -2728,20 +2924,41 @@ class StorageManager {
           changed = true;
         }
 
-        // Enviar também registos IP locais ainda não presentes no Firestore (ou migrados do antigo IPA)
-        const remoteIpRecordIds = new Set(
-          (remote.ipDayRecords || [])
-            .filter(r => r.docType === 'IP_DAY_RECORD')
-            .map(s => s.id)
-        );
-        for (const localRec of this.store.ipDayRecords || []) {
-          if (!remoteIpRecordIds.has(localRec.id) || legacyIpaIdsToDelete.size > 0) {
-            deltaIpRecordsToPush.set(localRec.id, localRec);
+        // Enviar também registos IP locais ainda não presentes no Firestore (apenas quando statistics foi carregada)
+        if (loadedStatisticsFromRemote) {
+          const remoteIpRecordIds = new Set(
+            (remote.ipDayRecords || [])
+              .filter(r => r.docType === 'IP_DAY_RECORD')
+              .map(s => s.id)
+          );
+          for (const localRec of this.store.ipDayRecords || []) {
+            if (!remoteIpRecordIds.has(localRec.id) || legacyIpaIdsToDelete.size > 0) {
+              deltaIpRecordsToPush.set(localRec.id, localRec);
+            }
           }
         }
 
+        // Atualizar metadados locais de sincronização para que próximos arranques usem apenas 1 leitura sentinela
+        const nowIso = new Date().toISOString();
+        const prevMetaCols = this.store.firestoreSyncMeta?.collections || {};
+        const nextMetaCols: Partial<Record<SyncCollectionName, string>> = { ...prevMetaCols };
+        for (const col of remote.loadedCollections) {
+          nextMetaCols[col] = remoteSyncMeta?.collections[col] || nowIso;
+        }
+        this.store.firestoreSyncMeta = {
+          collections: nextMetaCols,
+          lastFullSyncAt:
+            remote.loadedCollections.length === ALL_SYNC_COLLECTIONS.length
+              ? nowIso
+              : this.store.firestoreSyncMeta?.lastFullSyncAt || nowIso,
+        };
+        if (!remoteSyncMeta && !isRemoteCompletelyEmpty) {
+          void updateFirestoreSyncMeta(nextMetaCols, this.instanceId);
+        }
+
+        this.bumpDataRevision(true);
+        this.save();
         if (changed) {
-          this.save();
           console.log('[Storage] Base de dados hidratada com sucesso a partir do Firestore.');
         }
       }
@@ -2814,31 +3031,39 @@ class StorageManager {
         );
       }
 
-      const localArtMap = new Map(this.store.articles.map(a => [a.id, a]));
-      const articlesToUpsert = this.store.articles.filter(localArt => {
-        const remoteArt = remoteArticlesMap.get(localArt.id);
-        if (!remoteArt) return true;
-        return (
-          remoteArt.sku !== localArt.sku ||
-          remoteArt.description !== localArt.description ||
-          remoteArt.unit !== localArt.unit ||
-          remoteArt.barcode !== localArt.barcode ||
-          remoteArt.category !== localArt.category ||
-          remoteArt.active !== localArt.active
+      if (loadedArticlesFromRemote) {
+        const localArtMap = new Map(this.store.articles.map(a => [a.id, a]));
+        const articlesToUpsert = this.store.articles.filter(localArt => {
+          const remoteArt = remoteArticlesMap.get(localArt.id);
+          if (!remoteArt) return true;
+          return (
+            remoteArt.sku !== localArt.sku ||
+            remoteArt.description !== localArt.description ||
+            remoteArt.unit !== localArt.unit ||
+            remoteArt.barcode !== localArt.barcode ||
+            remoteArt.category !== localArt.category ||
+            remoteArt.active !== localArt.active
+          );
+        });
+
+        const articleIdsToDelete = REMOVED_CATALOG_IDS.filter(
+          id => remoteArticlesMap.has(id) && !localArtMap.has(id)
         );
-      });
 
-      const articleIdsToDelete = REMOVED_CATALOG_IDS.filter(
-        id => remoteArticlesMap.has(id) && !localArtMap.has(id)
-      );
-
-      if (articlesToUpsert.length > 0) {
-        await syncDocumentsBatch('articles', articlesToUpsert);
-        console.log(`[Firebase] Catálogo sincronizado: ${articlesToUpsert.length} artigos adicionados/atualizados.`);
+        if (articlesToUpsert.length > 0) {
+          await syncDocumentsBatch('articles', articlesToUpsert);
+          this.noteCollectionSyncedToFirestore('articles');
+          console.log(`[Firebase] Catálogo sincronizado: ${articlesToUpsert.length} artigos adicionados/atualizados.`);
+        }
+        if (articleIdsToDelete.length > 0) {
+          await deleteDocumentsBatch('articles', articleIdsToDelete);
+          this.noteCollectionSyncedToFirestore('articles');
+          console.log(`[Firebase] Catálogo sincronizado: ${articleIdsToDelete.length} artigos descontinuados removidos.`);
+        }
       }
-      if (articleIdsToDelete.length > 0) {
-        await deleteDocumentsBatch('articles', articleIdsToDelete);
-        console.log(`[Firebase] Catálogo sincronizado: ${articleIdsToDelete.length} artigos descontinuados removidos.`);
+
+      if (staleReadNotificationIds.length > 0) {
+        await this.removeBatchFromFirestore('notifications', staleReadNotificationIds);
       }
 
       // Remover do Firestore apenas metadados de versões de importação duplicadas/eliminadas (NUNCA apagar tarefas no arranque!)
@@ -2860,6 +3085,7 @@ class StorageManager {
       // Apagar definitivamente do Firestore todos os documentos legados do antigo sistema IPA
       if (legacyIpaIdsToDelete.size > 0) {
         await deleteDocumentsBatch('statistics', Array.from(legacyIpaIdsToDelete));
+        this.noteCollectionSyncedToFirestore('statistics');
         console.log(`[Firebase] Removidos definitivamente ${legacyIpaIdsToDelete.size} documento(s) do antigo sistema IPA.`);
       }
 
@@ -2886,39 +3112,67 @@ class StorageManager {
       console.warn('[Firebase] Erro ao sincronizar diferenças com Firestore:', err);
     });
 
-    // Reajustar tarefas de hoje que tenham sido marcadas para outros colaboradores antes da restrição por colaborador
-    // e, em seguida, processar eventos pendentes do Gestor de Data R no Firestore
+    // Reajustar tarefas de hoje que tenham sido marcadas para outros colaboradores antes da restrição por colaborador,
+    // processar eventos pendentes já recolhidos no snapshot inicial e ativar listener em tempo real (0 leituras em repouso)
     this.reconcileMisattributedGestorDataRTasksForDate()
       .catch(err => {
         console.warn('[GestorDataR] Erro ao reconciliar tarefas automáticas de hoje:', err);
       })
       .finally(() => {
-        this.syncPendingGestorDataREventsFromFirestore(true).catch(err => {
-          console.warn('[GestorDataR] Erro ao sincronizar eventos iniciais do Firestore:', err);
-        });
+        if (initialPendingGestorEvents.length > 0) {
+          this.processFirestoreGestorDataRDocs(initialPendingGestorEvents).catch(err => {
+            console.warn('[GestorDataR] Erro ao processar eventos iniciais do Firestore:', err);
+          });
+        }
+        this.startGestorDataRRealtimeSync();
       });
-
-    // Polling ligeiro em segundo plano para apanhar eventos do Gestor de Data R via Firestore
-    if (!this.gestorDataRPollTimer) {
-      this.gestorDataRPollTimer = setInterval(() => {
-        this.syncPendingGestorDataREventsFromFirestore(false).catch(() => {});
-      }, 30000);
-      if (typeof this.gestorDataRPollTimer.unref === 'function') {
-        this.gestorDataRPollTimer.unref();
-      }
-    }
   }
 
-  private save() {
+  private writeStoreSync() {
     try {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
       const tmpFile = `${DATA_FILE}.tmp`;
-      fs.writeFileSync(tmpFile, JSON.stringify(this.store, null, 2), 'utf-8');
+      fs.writeFileSync(tmpFile, JSON.stringify(this.store), 'utf-8');
       fs.renameSync(tmpFile, DATA_FILE);
     } catch (err) {
       console.error('Erro ao gravar store.json:', err);
+    }
+  }
+
+  private async flushSaveAsync() {
+    if (this.isSavingDisk) {
+      this.needsSaveAgain = true;
+      return;
+    }
+    this.isSavingDisk = true;
+    try {
+      await fs.promises.mkdir(DATA_DIR, { recursive: true });
+      const tmpFile = `${DATA_FILE}.tmp`;
+      const payload = JSON.stringify(this.store);
+      await fs.promises.writeFile(tmpFile, payload, 'utf-8');
+      await fs.promises.rename(tmpFile, DATA_FILE);
+    } catch (err) {
+      console.error('Erro ao gravar store.json (async):', err);
+    } finally {
+      this.isSavingDisk = false;
+      if (this.needsSaveAgain) {
+        this.needsSaveAgain = false;
+        void this.flushSaveAsync();
+      }
+    }
+  }
+
+  private save() {
+    this.bumpDataRevision(false);
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      void this.flushSaveAsync();
+    }, 150);
+    if (typeof (this.saveTimer as any).unref === 'function') {
+      (this.saveTimer as any).unref();
     }
   }
 
@@ -3649,9 +3903,14 @@ class StorageManager {
   public registerSuccessfulLogin(mecanographicNumber: string) {
     const target = this.store.collaborators.find(c => c.mecanographicNumber === mecanographicNumber);
     if (!target) return;
-    target.lastLoginAt = new Date().toISOString();
+    const prevMs = target.lastLoginAt ? Date.parse(target.lastLoginAt) : 0;
+    const nowMs = Date.now();
+    target.lastLoginAt = new Date(nowMs).toISOString();
     this.save();
-    syncDocument('collaborators', target.id, target);
+    // Evitar gravações repetidas no Firestore quando o mesmo utilizador entra várias vezes seguidas
+    if (!Number.isFinite(prevMs) || nowMs - prevMs > 30 * 60 * 1000) {
+      void this.persistToFirestore('collaborators', target.id, target);
+    }
   }
 
   private isExcludedFromTasks(mecanographicNumber: string): boolean {
@@ -5936,8 +6195,14 @@ class StorageManager {
   public getTaskPerformance(dateStr: string, mecanographicNumber?: string): TaskPerformanceResponse {
     this.maybeExpireUnmarkedTasks();
     const windowInfo = getCollaboratorVisibleWeekWindow();
-    const targetColab = mecanographicNumber ? this.getCollaboratorByNumber(mecanographicNumber) : undefined;
     const validSelectedDate = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : windowInfo.todayStr;
+    const cacheKey = `${this.dataRevision}|${windowInfo.todayStr}|${validSelectedDate}|${mecanographicNumber || 'ALL'}`;
+    const cached = this.performanceCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    const targetColab = mecanographicNumber ? this.getCollaboratorByNumber(mecanographicNumber) : undefined;
     const selectedYear = Number(validSelectedDate.slice(0, 4)) || windowInfo.currentYear;
     const selectedBounds = getWeekBoundsFromDate(validSelectedDate, selectedYear);
 
@@ -5989,7 +6254,7 @@ class StorageManager {
           .sort((a, b) => a.name.localeCompare(b.name, 'pt'))
       : undefined;
 
-    return {
+    const result: TaskPerformanceResponse = {
       collaboratorNumber: targetColab?.mecanographicNumber,
       collaboratorName: targetColab?.name,
       role: targetColab?.role,
@@ -5998,6 +6263,13 @@ class StorageManager {
       ipScore,
       workingCollaboratorsDaily,
     };
+
+    if (this.performanceCache.size >= 64) {
+      const oldestKey = this.performanceCache.keys().next().value;
+      if (oldestKey) this.performanceCache.delete(oldestKey);
+    }
+    this.performanceCache.set(cacheKey, result);
+    return result;
   }
 
   // ==================== VENDAS DE DEZEMBRO 2026 & POP-UP DIÁRIO ====================
@@ -6908,7 +7180,7 @@ class StorageManager {
       const matched = matchedByBlockIdx.get(blockIdx);
       const phase: VacationPhaseNumber = matched
         ? matched.phase
-        : availablePhases.shift() || ((blockIdx + 1) as VacationPhaseNumber);
+        : availablePhases.shift() || 3;
 
       const keepQuinzena = phase === 1 || phase === 2;
       const quinzenaId = keepQuinzena ? block.quinzenaId : undefined;
@@ -6962,7 +7234,7 @@ class StorageManager {
       ...removedPeriods.map(p => this.removeFromFirestore('statistics', p.id)),
     ];
     if (firestoreOps.length > 0) {
-      await this.waitBrieflyForFirestore(Promise.all(firestoreOps));
+      await this.waitBrieflyForFirestore(Promise.all(firestoreOps), 300);
     }
 
     return {
@@ -7464,9 +7736,104 @@ class StorageManager {
 
   private lastGestorDataRSyncAt = 0;
   private gestorDataRSyncPromise: Promise<number> | null = null;
-  private gestorDataRPollTimer: ReturnType<typeof setInterval> | null = null;
+
+  private startGestorDataRRealtimeSync(): void {
+    if (this.gestorDataRListenerActive) return;
+    const fbInfo = getFirebaseConfigInfo();
+    const hasPrimary = fbInfo.connected || fbInfo.projectId !== 'não configurado';
+    if (!hasPrimary && !hasExternalGestorDataRFirebaseConfig()) return;
+
+    try {
+      this.gestorDataRUnsubscribe = subscribePendingGestorDataREvents(docs => {
+        void this.processFirestoreGestorDataRDocs(docs);
+      });
+      this.gestorDataRListenerActive = true;
+      console.log('[GestorDataR] Listener em tempo real ativo no Firestore (0 leituras em repouso).');
+    } catch (err) {
+      console.warn('[GestorDataR] Aviso ao ativar listener em tempo real:', err);
+    }
+  }
+
+  private async processFirestoreGestorDataRDocs(
+    pendingDocs: FirestoreGestorDataREventDoc[]
+  ): Promise<number> {
+    if (!pendingDocs || pendingDocs.length === 0) return 0;
+    let totalTasksUpdated = 0;
+
+    for (const docItem of pendingDocs) {
+      const eventKey = `${docItem.source}:${docItem.collectionName}/${docItem.id}`;
+      if (this.processingGestorEventIds.has(eventKey)) continue;
+      this.processingGestorEventIds.add(eventKey);
+
+      try {
+        const parsed = parseGestorDataREventPayload(docItem.data);
+        if (!parsed.ok) {
+          console.warn(`[GestorDataR] Evento inválido (${eventKey}): ${parsed.error}`);
+          await markGestorDataREventProcessedInFirestore(
+            docItem.id,
+            { status: 'INVALID', note: parsed.error },
+            docItem.collectionName,
+            docItem.source
+          );
+          continue;
+        }
+
+        const result = await this.applyGestorDataREvent(parsed.data);
+        if (!result.success) {
+          console.warn(`[GestorDataR] Evento bloqueado/ignorado (${eventKey}): ${result.error}`);
+          await markGestorDataREventProcessedInFirestore(
+            docItem.id,
+            {
+              status: result.statusCode === 409 ? 'LOCKED' : 'IGNORED',
+              note: result.error,
+            },
+            docItem.collectionName,
+            docItem.source
+          );
+          continue;
+        }
+
+        const updatedCount = result.updatedCount || 0;
+        const alreadyCompleted = result.alreadyCompletedCount || 0;
+        const matchingCount = result.matchingDayTasksCount || 0;
+        totalTasksUpdated += updatedCount;
+
+        console.log(
+          `[GestorDataR] Firestore ${eventKey} -> ${parsed.data.event} (${result.date}): ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s), ${matchingCount} tarefa(s) alvo no dia.`
+        );
+
+        if (
+          updatedCount > 0 ||
+          alreadyCompleted > 0 ||
+          (result.skippedNonPendingCount || 0) > 0 ||
+          matchingCount > 0
+        ) {
+          await markGestorDataREventProcessedInFirestore(
+            docItem.id,
+            {
+              status: 'PROCESSED',
+              updatedCount,
+              note:
+                updatedCount > 0 || alreadyCompleted > 0
+                  ? `${parsed.data.event} em ${result.date}: ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s).`
+                  : `${parsed.data.event} em ${result.date}: colaborador sem tarefa alvo atribuída neste dia.`,
+            },
+            docItem.collectionName,
+            docItem.source
+          );
+        }
+      } finally {
+        this.processingGestorEventIds.delete(eventKey);
+      }
+    }
+
+    return totalTasksUpdated;
+  }
 
   public async syncPendingGestorDataREventsFromFirestore(force = false): Promise<number> {
+    // Quando o listener em tempo real está ativo, evitar consultas redundantes getDocs()
+    if (!force && this.gestorDataRListenerActive) return 0;
+
     const fbInfo = getFirebaseConfigInfo();
     const hasPrimary = fbInfo.connected || fbInfo.projectId !== 'não configurado';
     if (!hasPrimary && !hasExternalGestorDataRFirebaseConfig()) return 0;
@@ -7474,90 +7841,22 @@ class StorageManager {
       return this.gestorDataRSyncPromise;
     }
     const now = Date.now();
-    if (!force && now - this.lastGestorDataRSyncAt < 3000) return 0;
+    if (!force && now - this.lastGestorDataRSyncAt < 120_000) return 0;
 
     this.lastGestorDataRSyncAt = now;
     this.gestorDataRSyncPromise = (async () => {
-      let totalTasksUpdated = 0;
       try {
         const pendingDocs = await loadPendingGestorDataREventsFromFirestore();
         if (pendingDocs.length > 0) {
           console.log(`[GestorDataR] Encontrados ${pendingDocs.length} evento(s) pendente(s) no Firestore.`);
         }
-        for (const docItem of pendingDocs) {
-          const parsed = parseGestorDataREventPayload(docItem.data);
-          if (!parsed.ok) {
-            console.warn(
-              `[GestorDataR] Evento inválido (${docItem.source}:${docItem.collectionName}/${docItem.id}): ${parsed.error}`
-            );
-            await markGestorDataREventProcessedInFirestore(
-              docItem.id,
-              {
-                status: 'INVALID',
-                note: parsed.error,
-              },
-              docItem.collectionName,
-              docItem.source
-            );
-            continue;
-          }
-
-          const result = await this.applyGestorDataREvent(parsed.data);
-          if (!result.success) {
-            console.warn(
-              `[GestorDataR] Evento bloqueado/ignorado (${docItem.source}:${docItem.collectionName}/${docItem.id}): ${result.error}`
-            );
-            await markGestorDataREventProcessedInFirestore(
-              docItem.id,
-              {
-                status: result.statusCode === 409 ? 'LOCKED' : 'IGNORED',
-                note: result.error,
-              },
-              docItem.collectionName,
-              docItem.source
-            );
-            continue;
-          }
-
-          const updatedCount = result.updatedCount || 0;
-          const alreadyCompleted = result.alreadyCompletedCount || 0;
-          const matchingCount = result.matchingDayTasksCount || 0;
-          totalTasksUpdated += updatedCount;
-
-          console.log(
-            `[GestorDataR] Firestore ${docItem.source}:${docItem.collectionName}/${docItem.id} -> ${parsed.data.event} (${result.date}): ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s), ${matchingCount} tarefa(s) alvo no dia.`
-          );
-
-          // Marcar como processado quando já existe escala/tarefas alvo para esse dia
-          // (se o colaborador específico não tinha essa tarefa atribuída no dia, evita ficar preso em loop)
-          if (
-            updatedCount > 0 ||
-            alreadyCompleted > 0 ||
-            (result.skippedNonPendingCount || 0) > 0 ||
-            matchingCount > 0
-          ) {
-            await markGestorDataREventProcessedInFirestore(
-              docItem.id,
-              {
-                status: 'PROCESSED',
-                updatedCount,
-                note:
-                  updatedCount > 0 || alreadyCompleted > 0
-                    ? `${parsed.data.event} em ${result.date}: ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s).`
-                    : `${parsed.data.event} em ${result.date}: colaborador sem tarefa alvo atribuída neste dia.`,
-              },
-              docItem.collectionName,
-              docItem.source
-            );
-          }
-        }
+        return await this.processFirestoreGestorDataRDocs(pendingDocs);
       } catch (err) {
         console.warn('[GestorDataR] Erro ao processar eventos do Firestore:', err);
+        return 0;
       } finally {
         this.gestorDataRSyncPromise = null;
       }
-
-      return totalTasksUpdated;
     })();
 
     return this.gestorDataRSyncPromise;

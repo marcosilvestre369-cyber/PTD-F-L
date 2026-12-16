@@ -159,6 +159,7 @@ export const api = {
     const res = await this.request<{
       token?: string;
       user?: Collaborator;
+      availableDates?: { date: string; label: string; week: string }[];
     }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ mecanographicNumber }),
@@ -179,7 +180,10 @@ export const api = {
   },
 
   async getMe(signal?: AbortSignal) {
-    return this.request<{ user: Collaborator }>('/api/auth/me', {
+    return this.request<{
+      user: Collaborator;
+      availableDates?: { date: string; label: string; week: string }[];
+    }>('/api/auth/me', {
       dedupeKey: 'auth-me',
       signal,
     });
@@ -275,6 +279,29 @@ export const api = {
     if (collaboratorNumber) params.append('collaboratorNumber', collaboratorNumber);
     return this.request<DailyTask[]>(`/api/tasks?${params.toString()}`, {
       dedupeKey: 'tasks',
+      signal,
+    });
+  },
+
+  async getTasksBootstrap(
+    date: string,
+    collaboratorNumber?: string,
+    includeCollaborators = false,
+    signal?: AbortSignal
+  ): Promise<{
+    tasks: DailyTask[];
+    meal: MealSchedule | null;
+    shiftStatus: ShiftStatusInfo | null;
+    allShifts: ShiftStatusInfo[];
+    performance: TaskPerformanceResponse;
+    collaborators?: Collaborator[];
+  }> {
+    const params = new URLSearchParams({ date });
+    if (collaboratorNumber) params.append('collaboratorNumber', collaboratorNumber);
+    if (includeCollaborators) params.append('includeCollaborators', 'true');
+    return this.request(`/api/tasks/bootstrap?${params.toString()}`, {
+      dedupeKey: 'tasks-bootstrap',
+      timeoutMs: REPORT_TIMEOUT_MS,
       signal,
     });
   },

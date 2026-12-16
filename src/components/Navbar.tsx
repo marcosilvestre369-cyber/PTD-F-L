@@ -76,7 +76,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     if (typeof document !== 'undefined' && document.hidden && !force) return;
     if (isFetchingNotifsRef.current || mutatingNotifsRef.current) return;
     const now = Date.now();
-    if (!force && now - lastFetchAtRef.current < 5000) return;
+    if (!force && now - lastFetchAtRef.current < 15_000) return;
 
     isFetchingNotifsRef.current = true;
     try {
@@ -118,7 +118,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       if (!document.hidden) {
         fetchNotifications(false);
       }
-    }, 30000);
+    }, 60_000);
 
     const handleVisibilityChange = () => {
       if (!document.hidden) {

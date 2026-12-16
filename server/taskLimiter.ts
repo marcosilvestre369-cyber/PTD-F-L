@@ -2,9 +2,9 @@ import type { Request, Response } from 'express';
 
 const parsedEnvLimit = Number(process.env.MAX_CONCURRENT_TASKS);
 export const MAX_CONCURRENT_TASKS =
-  Number.isInteger(parsedEnvLimit) && parsedEnvLimit >= 1 && parsedEnvLimit <= 16
+  Number.isInteger(parsedEnvLimit) && parsedEnvLimit >= 1 && parsedEnvLimit <= 32
     ? parsedEnvLimit
-    : 4;
+    : 12;
 
 // Limite de segurança abaixo dos 120s recomendados pela Hostinger
 export const MAX_TASK_TIMEOUT_MS = 110_000;

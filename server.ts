@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import fs from 'fs';
 import crypto from 'crypto';
+import zlib from 'zlib';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import path from 'path';
@@ -61,6 +62,39 @@ app.set('trust proxy', 1);
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
+
+// Compressão HTTP nativa (gzip/brotli) para respostas JSON, JS, CSS e HTML (reduz 75-80% do tráfego no arranque)
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  const useBrotli = acceptEncoding.includes('br');
+  const useGzip = !useBrotli && acceptEncoding.includes('gzip');
+  if (!useBrotli && !useGzip) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    const serialized = JSON.stringify(body);
+    if (!serialized || serialized.length < 1024 || res.headersSent) {
+      return origJson(body);
+    }
+    const buf = Buffer.from(serialized, 'utf8');
+    try {
+      const compressed = useBrotli
+        ? zlib.brotliCompressSync(buf, {
+            params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+          })
+        : zlib.gzipSync(buf, { level: 5 });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', useBrotli ? 'br' : 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(compressed.length));
+      return res.send(compressed);
+    } catch {
+      return origJson(body);
+    }
+  }) as typeof res.json;
+
+  next();
+});
 
 // Token/Session store simples no servidor
 const sessions = new Map<string, { collaborator: Collaborator; expiresAt: number }>();
@@ -217,6 +251,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
   return res.json({
     token,
     user: colab,
+    availableDates: storage.getAvailableDates(colab),
   });
 });
 
@@ -250,6 +285,7 @@ app.post('/api/auth/quick-switch', async (req: Request, res: Response) => {
   return res.json({
     token,
     user: colab,
+    availableDates: storage.getAvailableDates(colab),
   });
 });
 
@@ -263,7 +299,10 @@ app.post('/api/auth/logout', authenticateToken, (req: AuthenticatedRequest, res:
 });
 
 app.get('/api/auth/me', authenticateToken, (req: AuthenticatedRequest, res: Response) => {
-  return res.json({ user: req.user! });
+  return res.json({
+    user: req.user!,
+    availableDates: storage.getAvailableDates(req.user!),
+  });
 });
 
 // 2. Colaboradores (Gestão restrita a Administrador)
@@ -376,9 +415,8 @@ app.post('/api/weeks/add-next', authenticateToken, requireRole(['ADMIN']), limit
   });
 }, { timeoutMs: HEAVY_TASK_TIMEOUT_MS, label: 'weeks:add-next' }));
 
-// 3. Tarefas do dia e Desempenho/Pontuação Anual
-app.get('/api/tasks', authenticateToken, limited(async (req, res) => {
-  await storage.syncPendingGestorDataREventsFromFirestore(false);
+// 3. Tarefas do dia e Desempenho/Pontuação Anual (servidos diretamente da RAM sem bloquear no Firestore)
+app.get('/api/tasks', authenticateToken, limited((req, res) => {
   const { date, collaboratorNumber } = req.query as { date?: string; collaboratorNumber?: string };
   const user = req.user!;
   const canViewAll = user.role === 'ADMIN' || user.role === 'ADMIN_2';
@@ -389,7 +427,6 @@ app.get('/api/tasks', authenticateToken, limited(async (req, res) => {
     });
   }
 
-  // Se não for admin / admin 2, consulta estritamente as suas próprias tarefas
   const targetNumber = canViewAll && collaboratorNumber ? collaboratorNumber : user.mecanographicNumber;
 
   const tasks = storage.getTasks({
@@ -400,8 +437,7 @@ app.get('/api/tasks', authenticateToken, limited(async (req, res) => {
   return res.json(tasks);
 }, { label: 'tasks:list' }));
 
-app.get('/api/tasks/performance', authenticateToken, limited(async (req, res) => {
-  await storage.syncPendingGestorDataREventsFromFirestore(false);
+app.get('/api/tasks/performance', authenticateToken, limited((req, res) => {
   const { date, collaboratorNumber } = req.query as { date?: string; collaboratorNumber?: string };
   const user = req.user!;
   const canViewAll = user.role === 'ADMIN' || user.role === 'ADMIN_2';
@@ -420,6 +456,62 @@ app.get('/api/tasks/performance', authenticateToken, limited(async (req, res) =>
   const perf = storage.getTaskPerformance(effectiveDate, targetNumber);
   return res.json(perf);
 }, { label: 'tasks:performance' }));
+
+// Endpoint combinado para acelerar o carregamento inicial da aba Tarefas (1 pedido em vez de 4-5)
+app.get('/api/tasks/bootstrap', authenticateToken, limited((req, res) => {
+  const { date, collaboratorNumber, includeCollaborators } = req.query as {
+    date?: string;
+    collaboratorNumber?: string;
+    includeCollaborators?: string;
+  };
+  const user = req.user!;
+  const canViewAll = user.role === 'ADMIN' || user.role === 'ADMIN_2';
+  const effectiveDate = date || getLisbonDateTimeParts().dateStr;
+
+  if (!canViewAll && date && !storage.isDateVisibleForCollaborator(date)) {
+    return res.status(403).json({
+      error: 'Acesso restrito: colaboradores apenas podem consultar tarefas da semana a decorrer (e da semana anterior nas primeiras 3 horas da nova semana).',
+    });
+  }
+
+  const isViewingAll = canViewAll && (!collaboratorNumber || collaboratorNumber === 'TODOS');
+  const targetNumber = isViewingAll
+    ? undefined
+    : canViewAll && collaboratorNumber
+    ? collaboratorNumber
+    : user.mecanographicNumber;
+
+  const tasks = storage.getTasks({
+    date: effectiveDate,
+    mecanographicNumber: targetNumber,
+  });
+
+  const performance = storage.getTaskPerformance(effectiveDate, targetNumber);
+
+  if (isViewingAll) {
+    return res.json({
+      tasks,
+      meal: null,
+      shiftStatus: null,
+      allShifts: storage.getAllShiftsForDate(effectiveDate),
+      performance,
+      ...(includeCollaborators === 'true'
+        ? { collaborators: storage.getCollaborators(user.role === 'ADMIN') }
+        : {}),
+    });
+  }
+
+  return res.json({
+    tasks,
+    meal: targetNumber ? storage.getMealSchedule(effectiveDate, targetNumber) || null : null,
+    shiftStatus: targetNumber ? storage.getShiftStatus(effectiveDate, targetNumber) : null,
+    allShifts: [],
+    performance,
+    ...(canViewAll && includeCollaborators === 'true'
+      ? { collaborators: storage.getCollaborators(user.role === 'ADMIN') }
+      : {}),
+  });
+}, { label: 'tasks:bootstrap' }));
 
 app.post('/api/tasks/additional', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited(async (req, res) => {
   const { collaboratorNumber, date, description, time } = req.body;
@@ -1365,8 +1457,26 @@ async function startServer() {
 
   if (isProduction) {
     console.log(`Modo Produção: a servir ficheiros estáticos compilados de ${distDir}`);
-    app.use(express.static(distDir));
+    // Assets com hash do Vite ficam em cache imutável no navegador (1 ano) para entradas instantâneas
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(distIndexHtml);
     });
 

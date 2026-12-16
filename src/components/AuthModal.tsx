@@ -6,7 +6,10 @@ import heroProduceImg from '../assets/images/fresh_produce_login_hero_1796066675
 import brandIconImg from '../assets/images/fresh_produce_brand_icon_1796066674915.jpg';
 
 interface AuthModalProps {
-  onSuccess: (user: Collaborator) => void;
+  onSuccess: (
+    user: Collaborator,
+    availableDates?: { date: string; label: string; week: string }[]
+  ) => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
 }
@@ -32,7 +35,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, theme, onToggle
     try {
       const res = await api.login(trimmed);
       if (res.user) {
-        onSuccess(res.user);
+        onSuccess(res.user, res.availableDates);
       }
     } catch (err: any) {
       setError(err.message || 'Número mecanográfico não reconhecido na secção.');
@@ -62,6 +65,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, theme, onToggle
               src={heroProduceImg}
               alt="Secção de Frutas e Legumes frescos"
               referrerPolicy="no-referrer"
+              decoding="async"
               onError={() => setHeroImgError(true)}
               className="absolute inset-0 w-full h-full object-cover"
             />
