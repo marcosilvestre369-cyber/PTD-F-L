@@ -1166,6 +1166,22 @@ app.delete('/api/vacations/periods/:id', authenticateToken, requireRole(['ADMIN'
   return res.json(result);
 }, { label: 'vacations:delete' }));
 
+app.post('/api/vacations/toggle-day', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
+  const { collaboratorNumber, date } = req.body as { collaboratorNumber?: string; date?: string };
+  if (!collaboratorNumber || !date) {
+    return res.status(400).json({ error: 'Colaborador e data são obrigatórios.' });
+  }
+  const result = await storage.toggleCollaboratorVacationDay(
+    String(collaboratorNumber),
+    String(date),
+    req.user!
+  );
+  if (!result.success) {
+    return res.status(400).json({ error: result.error });
+  }
+  return res.json(result);
+}, { label: 'vacations:toggle-day' }));
+
 app.patch('/api/vacations/collaborators/:id', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
   const { contractType, vacationShift, restCycleWeek1Index, vacationDaysEntitlement } = req.body;
   const result = await storage.updateCollaboratorVacationSettings(

@@ -782,3 +782,259 @@ export function validateVacationBooking(params: {
     },
   };
 }
+
+export interface CollaboratorVacationBlock {
+  startDate: string;
+  endDate: string;
+  vacationDates: string[];
+  daysCount: number;
+  isSummerPeriod: boolean;
+  quinzenaId?: string;
+  quinzenaLabel?: string;
+}
+
+/**
+ * Agrupa uma lista de datas de férias de um colaborador em blocos contínuos,
+ * tratando folgas do próprio ciclo e feriados nacionais oficiais como pontes internas
+ * (mas nunca atravessando a Semana da Páscoa bloqueada).
+ */
+export function groupCollaboratorVacationDatesIntoBlocks(
+  vacationDates: string[],
+  week1CycleIndex: number
+): CollaboratorVacationBlock[] {
+  const uniqueSorted = Array.from(new Set(vacationDates))
+    .filter(d => isIsoDateValid(d))
+    .sort();
+  if (uniqueSorted.length === 0) return [];
+
+  const rawBlocks: string[][] = [];
+  let current: string[] = [uniqueSorted[0]];
+
+  for (let i = 1; i < uniqueSorted.length; i++) {
+    const prev = uniqueSorted[i - 1];
+    const next = uniqueSorted[i];
+
+    let allBridged = true;
+    let cursor = addDaysIso(prev, 1);
+    while (cursor < next) {
+      if (isEasterBlockedDate(cursor)) {
+        allBridged = false;
+        break;
+      }
+      if (!isRestDayForCollaborator(cursor, week1CycleIndex) && !isHoliday2027(cursor)) {
+        allBridged = false;
+        break;
+      }
+      cursor = addDaysIso(cursor, 1);
+    }
+
+    if (allBridged) {
+      current.push(next);
+    } else {
+      rawBlocks.push(current);
+      current = [next];
+    }
+  }
+  rawBlocks.push(current);
+
+  return rawBlocks.map(dates => {
+    const startDate = dates[0];
+    const endDate = dates[dates.length - 1];
+    const matchedQuinzena = QUINZENAS_2027.find(
+      q => !q.isEasterBlocked && startDate >= q.startDate && startDate <= q.endDate
+    );
+
+    // Consistente com validateVacationBooking: se começa numa quinzena fora de verão
+    // e apenas 1-2 dias finais transbordam para Junho, não conta como período de verão.
+    const summerDaysCount = dates.filter(d => isSummerDate(d)).length;
+    const isSummerPeriod =
+      matchedQuinzena && !matchedQuinzena.isSummer && summerDaysCount <= 2
+        ? false
+        : summerDaysCount > 0;
+
+    return {
+      startDate,
+      endDate,
+      vacationDates: dates,
+      daysCount: dates.length,
+      isSummerPeriod,
+      quinzenaId: matchedQuinzena?.id,
+      quinzenaLabel: matchedQuinzena?.label,
+    };
+  });
+}
+
+export interface ValidateCollaboratorToggleDayInput {
+  collaborator: {
+    id: string;
+    mecanographicNumber: string;
+    name: string;
+    contractType: ContractType;
+    shift: VacationShift;
+    restCycleWeek1Index: number;
+    entitledDays: number;
+  };
+  date: string;
+  existingPeriodsAll: VacationPeriod[];
+}
+
+export interface ValidateCollaboratorToggleDayResult {
+  valid: boolean;
+  error?: string;
+  action?: 'ADD' | 'REMOVE';
+  nextDates?: string[];
+  blocks?: CollaboratorVacationBlock[];
+}
+
+/**
+ * Valida a marcação/ajuste direto (duplo clique no calendário pelo Administrador)
+ * de 1 dia de férias para um colaborador efetivo, preservando as regras do mapa 2027:
+ * - Janela permitida (16/02 a 21/11/2027), sem Semana da Páscoa, feriados ou folgas do colaborador
+ * - Limite máximo de dias de direito do colaborador
+ * - Máximo 3 períodos contínuos (fases 1, 2 e 3)
+ * - Máximo 1 período nos meses de verão (Junho a Setembro)
+ * - Máximo 1 colaborador por turno em simultâneo
+ */
+export function validateCollaboratorToggleDay(
+  input: ValidateCollaboratorToggleDayInput
+): ValidateCollaboratorToggleDayResult {
+  const { collaborator, date, existingPeriodsAll } = input;
+
+  if (collaborator.contractType !== 'EFETIVO') {
+    return {
+      valid: false,
+      error: 'Apenas colaboradores com vínculo Efetivo podem ter férias marcadas no mapa 2027.',
+    };
+  }
+
+  if (!isIsoDateValid(date)) {
+    return { valid: false, error: 'Data selecionada inválida.' };
+  }
+
+  const yearPeriods = existingPeriodsAll.filter(p => p.year === VACATION_YEAR);
+  const ownPeriods = yearPeriods.filter(
+    p => p.mecanographicNumber === collaborator.mecanographicNumber
+  );
+  const sameShiftOtherPeriods = yearPeriods.filter(
+    p =>
+      p.shift === collaborator.shift &&
+      p.mecanographicNumber !== collaborator.mecanographicNumber
+  );
+
+  const currentDatesSet = new Set<string>();
+  for (const p of ownPeriods) {
+    for (const d of p.vacationDates || []) {
+      currentDatesSet.add(d);
+    }
+  }
+
+  // Caso 1: dia já marcado -> remover
+  if (currentDatesSet.has(date)) {
+    currentDatesSet.delete(date);
+    const nextDates = Array.from(currentDatesSet).sort();
+    const blocks = groupCollaboratorVacationDatesIntoBlocks(
+      nextDates,
+      collaborator.restCycleWeek1Index
+    );
+
+    if (blocks.length > 3) {
+      return {
+        valid: false,
+        error:
+          'Remover este dia dividiria as férias em mais de 3 períodos. Remova pelas extremidades do período ou use o botão de editar/eliminar.',
+      };
+    }
+
+    return {
+      valid: true,
+      action: 'REMOVE',
+      nextDates,
+      blocks,
+    };
+  }
+
+  // Caso 2: adicionar dia de férias
+  if (date < VACATION_ALLOWED_MIN_DATE || date > VACATION_ALLOWED_MAX_DATE) {
+    return {
+      valid: false,
+      error: `Só é possível marcar férias entre ${formatDatePtShort(VACATION_ALLOWED_MIN_DATE)} e ${formatDatePtShort(VACATION_ALLOWED_MAX_DATE)}.`,
+    };
+  }
+
+  if (isEasterBlockedDate(date)) {
+    return {
+      valid: false,
+      error: 'Não é permitido marcar férias na Semana da Páscoa de 2027 (22/03/2027 a 28/03/2027).',
+    };
+  }
+
+  const holidayName = PORTUGAL_HOLIDAYS_2027_MAP.get(date);
+  if (holidayName) {
+    return {
+      valid: false,
+      error: `${formatDatePtShort(date)} é Feriado Oficial (${holidayName}) e não consome dia de férias.`,
+    };
+  }
+
+  if (isRestDayForCollaborator(date, collaborator.restCycleWeek1Index)) {
+    return {
+      valid: false,
+      error: `${formatDatePtShort(date)} já é dia de folga de ${collaborator.name} e não pode ser marcado como férias.`,
+    };
+  }
+
+  if (currentDatesSet.size >= collaborator.entitledDays) {
+    return {
+      valid: false,
+      error: `${collaborator.name} já atingiu o limite máximo de ${collaborator.entitledDays} dias de férias.`,
+    };
+  }
+
+  const nextDates = Array.from(new Set([...currentDatesSet, date])).sort();
+  const blocks = groupCollaboratorVacationDatesIntoBlocks(
+    nextDates,
+    collaborator.restCycleWeek1Index
+  );
+
+  if (blocks.length > 3) {
+    return {
+      valid: false,
+      error: `${collaborator.name} só pode ter até 3 períodos de férias. Marque um dia adjacente a um período existente ou ajuste um período atual.`,
+    };
+  }
+
+  const summerBlocks = blocks.filter(b => b.isSummerPeriod);
+  if (summerBlocks.length > 1) {
+    return {
+      valid: false,
+      error: 'Cada colaborador só pode ter 1 período de férias nos meses de verão (Junho a Setembro).',
+    };
+  }
+
+  // Regra de Turno: máximo 1 colaborador por turno em simultâneo
+  for (const block of blocks) {
+    const shiftConflict = sameShiftOtherPeriods.find(
+      p =>
+        (p.vacationDates || []).includes(date) ||
+        doVacationSpansOverlap(
+          { startDate: p.startDate, endDate: p.endDate },
+          { startDate: block.startDate, endDate: block.endDate }
+        )
+    );
+    if (shiftConflict) {
+      const shiftLabel = collaborator.shift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde';
+      return {
+        valid: false,
+        error: `Conflito no ${shiftLabel}: ${shiftConflict.collaboratorName} já tem férias marcadas entre ${formatDatePtShort(shiftConflict.startDate)} e ${formatDatePtShort(shiftConflict.endDate)}. Só pode estar de férias 1 colaborador por turno de cada vez.`,
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    action: 'ADD',
+    nextDates,
+    blocks,
+  };
+}
+

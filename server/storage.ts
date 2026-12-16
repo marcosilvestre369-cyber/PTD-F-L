@@ -66,6 +66,7 @@ import {
   getActiveVacationPhase,
   getPhaseConfig,
   validateVacationBooking,
+  validateCollaboratorToggleDay,
   formatDatePtShort,
 } from './vacationRules.ts';
 import {
@@ -6797,6 +6798,178 @@ class StorageManager {
 
     return {
       success: true,
+      overview: this.getVacationOverview(actor),
+    };
+  }
+
+  public async toggleCollaboratorVacationDay(
+    collaboratorNumber: string,
+    date: string,
+    actor: Collaborator
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    action?: 'ADD' | 'REMOVE';
+    collaboratorNumber?: string;
+    date?: string;
+    overview?: VacationOverviewResponse;
+  }> {
+    if (actor.role !== 'ADMIN') {
+      return {
+        success: false,
+        error: 'Apenas o Administrador pode marcar ou ajustar férias diretamente no calendário.',
+      };
+    }
+
+    const normalizedNum = String(collaboratorNumber || '').trim();
+    const normalizedDate = String(date || '').trim();
+
+    const colab = this.store.collaborators.find(
+      c => c.mecanographicNumber === normalizedNum && c.status === 'ATIVO'
+    );
+    if (!colab) {
+      return { success: false, error: 'Colaborador não encontrado ou inativo.' };
+    }
+
+    const summary = this.buildVacationCollaboratorSummary(colab);
+    const validation = validateCollaboratorToggleDay({
+      collaborator: {
+        id: colab.id,
+        mecanographicNumber: colab.mecanographicNumber,
+        name: colab.name,
+        contractType: summary.contractType,
+        shift: summary.shift,
+        restCycleWeek1Index: summary.restCycleWeek1Index,
+        entitledDays: summary.entitledDays,
+      },
+      date: normalizedDate,
+      existingPeriodsAll: this.store.vacationPeriods || [],
+    });
+
+    if (!validation.valid || !validation.action || !validation.blocks) {
+      return {
+        success: false,
+        error: validation.error || 'Não foi possível atualizar o dia de férias selecionado.',
+      };
+    }
+
+    const allPeriods = this.store.vacationPeriods || [];
+    const otherPeriods = allPeriods.filter(
+      p => !(p.year === VACATION_YEAR && p.mecanographicNumber === colab.mecanographicNumber)
+    );
+    const existingOwnPeriods = allPeriods.filter(
+      p => p.year === VACATION_YEAR && p.mecanographicNumber === colab.mecanographicNumber
+    );
+
+    const blocks = validation.blocks;
+    const matchedByBlockIdx = new Map<number, VacationPeriod>();
+    const usedExistingIds = new Set<string>();
+
+    // Emparelhar cada bloco contínuo com o período existente com maior sobreposição de datas
+    const pairCandidates: Array<{ blockIdx: number; period: VacationPeriod; overlap: number }> = [];
+    blocks.forEach((block, blockIdx) => {
+      const blockDateSet = new Set(block.vacationDates);
+      for (const existing of existingOwnPeriods) {
+        let overlap = 0;
+        for (const d of existing.vacationDates || []) {
+          if (blockDateSet.has(d)) overlap += 1;
+        }
+        if (overlap > 0) {
+          pairCandidates.push({ blockIdx, period: existing, overlap });
+        }
+      }
+    });
+
+    pairCandidates.sort(
+      (a, b) =>
+        b.overlap - a.overlap ||
+        a.period.phase - b.period.phase ||
+        a.period.startDate.localeCompare(b.period.startDate)
+    );
+
+    for (const cand of pairCandidates) {
+      if (matchedByBlockIdx.has(cand.blockIdx)) continue;
+      if (usedExistingIds.has(cand.period.id)) continue;
+      matchedByBlockIdx.set(cand.blockIdx, cand.period);
+      usedExistingIds.add(cand.period.id);
+    }
+
+    const usedPhases = new Set<VacationPhaseNumber>();
+    for (const matched of matchedByBlockIdx.values()) {
+      usedPhases.add(matched.phase);
+    }
+    const availablePhases: VacationPhaseNumber[] = ([1, 2, 3] as VacationPhaseNumber[]).filter(
+      ph => !usedPhases.has(ph)
+    );
+
+    const now = new Date().toISOString();
+    const nowTs = Date.now();
+    const nextOwnPeriods: VacationPeriod[] = blocks.map((block, blockIdx) => {
+      const matched = matchedByBlockIdx.get(blockIdx);
+      const phase: VacationPhaseNumber = matched
+        ? matched.phase
+        : availablePhases.shift() || ((blockIdx + 1) as VacationPhaseNumber);
+
+      const keepQuinzena = phase === 1 || phase === 2;
+      const quinzenaId = keepQuinzena ? block.quinzenaId : undefined;
+      const quinzenaLabel = keepQuinzena ? block.quinzenaLabel : undefined;
+
+      return {
+        id: matched
+          ? matched.id
+          : `vac-period-${colab.mecanographicNumber}-${VACATION_YEAR}-p${phase}-${nowTs}-${blockIdx}`,
+        docType: 'VACATION_PERIOD',
+        year: VACATION_YEAR,
+        phase,
+        collaboratorId: colab.id,
+        mecanographicNumber: colab.mecanographicNumber,
+        collaboratorName: colab.name,
+        shift: summary.shift,
+        quinzenaId,
+        quinzenaLabel,
+        startDate: block.startDate,
+        endDate: block.endDate,
+        vacationDates: block.vacationDates,
+        daysCount: block.daysCount,
+        isSummerPeriod: block.isSummerPeriod,
+        createdAt: matched ? matched.createdAt : now,
+        createdByNumber: matched ? matched.createdByNumber : actor.mecanographicNumber,
+        createdByName: matched ? matched.createdByName : actor.name,
+        updatedAt: now,
+      };
+    });
+
+    const nextIds = new Set(nextOwnPeriods.map(p => p.id));
+    const removedPeriods = existingOwnPeriods.filter(p => !nextIds.has(p.id));
+
+    this.store.vacationPeriods = [...otherPeriods, ...nextOwnPeriods].sort((a, b) =>
+      a.startDate.localeCompare(b.startDate)
+    );
+
+    const actionVerb = validation.action === 'ADD' ? 'Marcado' : 'Removido';
+    this.logAudit(
+      actor.mecanographicNumber,
+      actor.name,
+      validation.action === 'ADD' ? 'MARCAR_FERIAS' : 'DESMARCAR_FERIAS',
+      'Férias',
+      `${actionVerb} dia ${formatDatePtShort(normalizedDate)} para ${colab.name} (${colab.mecanographicNumber}) via calendário · Total: ${validation.nextDates?.length || 0}/${summary.entitledDays} dias`
+    );
+
+    this.save();
+
+    const firestoreOps: Array<Promise<unknown>> = [
+      ...nextOwnPeriods.map(p => this.persistToFirestore('statistics', p.id, p)),
+      ...removedPeriods.map(p => this.removeFromFirestore('statistics', p.id)),
+    ];
+    if (firestoreOps.length > 0) {
+      await this.waitBrieflyForFirestore(Promise.all(firestoreOps));
+    }
+
+    return {
+      success: true,
+      action: validation.action,
+      collaboratorNumber: colab.mecanographicNumber,
+      date: normalizedDate,
       overview: this.getVacationOverview(actor),
     };
   }

@@ -749,6 +749,22 @@ export const api = {
     });
   },
 
+  async toggleCollaboratorVacationDay(payload: {
+    collaboratorNumber: string;
+    date: string;
+  }): Promise<{
+    success: boolean;
+    action: 'ADD' | 'REMOVE';
+    collaboratorNumber: string;
+    date: string;
+    overview: VacationOverviewResponse;
+  }> {
+    return this.request('/api/vacations/toggle-day', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   async updateCollaboratorVacationSettings(
     collaboratorId: string,
     payload: {
