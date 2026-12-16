@@ -465,6 +465,15 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
               vacDateToPeriod.set(vd, p);
             }
           }
+          const carryOverDateToPeriod = new Map<
+            string,
+            NonNullable<typeof c.carryOverPeriods>[number]
+          >();
+          for (const cp of c.carryOverPeriods || []) {
+            for (const cd of cp.vacationDates) {
+              carryOverDateToPeriod.set(cd, cp);
+            }
+          }
           const isMe = c.mecanographicNumber === currentUser.mecanographicNumber;
 
           return (
@@ -513,11 +522,17 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
 
               {monthDays.map(d => {
                 const vacPeriod = vacDateToPeriod.get(d.iso);
+                const carryOverPeriod = carryOverDateToPeriod.get(d.iso);
                 const isRest = restSet.has(d.iso);
                 const cellKey = `${c.mecanographicNumber}:${d.iso}`;
                 const isCellBusy = busyCellKeys.has(cellKey);
                 const blockedByOther =
-                  !vacPeriod && !d.holidayName && !d.isEasterBlocked && !isRest && !d.isOutsideWindow
+                  !vacPeriod &&
+                  !carryOverPeriod &&
+                  !d.holidayName &&
+                  !d.isEasterBlocked &&
+                  !isRest &&
+                  !d.isOutsideWindow
                     ? getSameShiftBlocker(c, d.iso)
                     : null;
 
@@ -531,6 +546,11 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                   cellCode = 'F';
                   cellTitle = `${c.name} · ${formatDatePt(d.iso)} — FÉRIAS (${formatDateShort(vacPeriod.startDate)} a ${formatDateShort(vacPeriod.endDate)}, ${vacPeriod.daysCount} dias)${isAdmin ? ' — Duplo clique para apagar' : ''}`;
                   isInteractiveHighlight = true;
+                } else if (carryOverPeriod) {
+                  cellClass = 'bg-blue-600 dark:bg-blue-500 text-white font-bold';
+                  cellCode = 'FA';
+                  cellTitle = `${c.name} · ${formatDatePt(d.iso)} — FÉRIAS ANO ANTERIOR (${formatDateShort(carryOverPeriod.startDate)} a ${formatDateShort(carryOverPeriod.endDate)}, ${carryOverPeriod.daysCount} dias úteis · não entra nas contas de ${overview.year})`;
+                  isInteractiveHighlight = false;
                 } else if (d.holidayName) {
                   cellClass = 'bg-amber-tint text-amber-ink font-bold';
                   cellCode = 'FR';
@@ -576,6 +596,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                     className={`p-0.5 text-center border-r border-line-subtle/60 select-none ${
                       d.isWeekend &&
                       !vacPeriod &&
+                      !carryOverPeriod &&
                       !d.holidayName &&
                       !d.isEasterBlocked &&
                       !isRest &&
@@ -754,6 +775,16 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
               <span aria-hidden="true">·</span>
               <span>Verão (Jun–Set): <strong className="text-on-surface">{overview.currentUserSummary.hasSummerPeriod ? 'Já marcado' : 'Disponível (máx. 1)'}</strong></span>
             </div>
+            {(overview.currentUserSummary.carryOverPeriods || []).length > 0 && (
+              <div className="text-xs text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-1.5 font-medium">
+                Férias por gozar do ano anterior (não descontam nos {overview.currentUserSummary.entitledDays} dias de {overview.year}):{' '}
+                <span className="font-mono tabular-nums font-semibold">
+                  {overview.currentUserSummary.carryOverPeriods
+                    .map(cp => `${formatDateShort(cp.startDate)} a ${formatDateShort(cp.endDate)} (${cp.daysCount}d úteis)`)
+                    .join(' · ')}
+                </span>
+              </div>
+            )}
             <div className="text-xs text-on-surface-subtle pt-0.5 flex items-center gap-1.5">
               <Info className="w-3.5 h-3.5 shrink-0" />
               <span>
@@ -873,7 +904,13 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                   <span className="w-5 h-5 rounded-[4px] bg-success text-white font-mono font-bold text-[10px] inline-flex items-center justify-center">
                     F
                   </span>
-                  <span>Férias</span>
+                  <span>Férias {overview.year}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-5 h-5 rounded-[4px] bg-blue-600 dark:bg-blue-500 text-white font-mono font-bold text-[9px] inline-flex items-center justify-center">
+                    FA
+                  </span>
+                  <span>Férias Ano Anterior</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-5 h-5 rounded-[4px] bg-surface-container border border-line text-on-surface-muted font-mono font-semibold text-[10px] inline-flex items-center justify-center">
@@ -1109,11 +1146,11 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                             {c.remainingDays}d
                           </td>
                           <td className="py-2.5 px-3.5">
-                            {c.periods.length === 0 ? (
-                              <span className="text-on-surface-subtle italic">Sem férias marcadas</span>
-                            ) : (
-                              <div className="space-y-1">
-                                {c.periods.map(p => (
+                            <div className="space-y-1">
+                              {c.periods.length === 0 ? (
+                                <span className="text-on-surface-subtle italic">Sem férias {overview.year} marcadas</span>
+                              ) : (
+                                c.periods.map(p => (
                                   <div
                                     key={p.id}
                                     className="flex items-center justify-between gap-2 text-[11px] bg-surface-container/60 border border-line-subtle rounded-lg px-2.5 py-1"
@@ -1161,9 +1198,26 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                                       </div>
                                     )}
                                   </div>
-                                ))}
-                              </div>
-                            )}
+                                ))
+                              )}
+                              {(c.carryOverPeriods || []).map(cp => (
+                                <div
+                                  key={cp.id}
+                                  className="flex items-center justify-between gap-2 text-[11px] bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-lg px-2.5 py-1 text-blue-800 dark:text-blue-200"
+                                >
+                                  <div className="min-w-0">
+                                    <span className="font-bold">Ano Anterior:</span>{' '}
+                                    <span className="font-mono tabular-nums">
+                                      {formatDatePt(cp.startDate)} a {formatDatePt(cp.endDate)}
+                                    </span>{' '}
+                                    <span className="font-mono tabular-nums font-semibold">
+                                      ({cp.daysCount}d úteis)
+                                    </span>
+                                    <span className="opacity-80 ml-1.5">· não conta em {overview.year}</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
                           </td>
                           {isAdmin && (
                             <td className="py-2.5 px-3.5 text-right whitespace-nowrap">

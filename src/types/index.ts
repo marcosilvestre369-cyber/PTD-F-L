@@ -559,6 +559,18 @@ export interface VacationPopupAck {
   seenAt: string; // ISO
 }
 
+export interface VacationCarryOverPeriod {
+  id: string;
+  mecanographicNumber: string;
+  collaboratorName: string;
+  originYear: number; // Ano anterior (ex: 2026)
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  vacationDates: string[]; // Dias úteis dentro do intervalo (exclui folgas e feriados)
+  daysCount: number;
+  note: string;
+}
+
 export interface VacationCollaboratorSummary {
   id: string;
   mecanographicNumber: string;
@@ -574,6 +586,7 @@ export interface VacationCollaboratorSummary {
   hasTenDayPeriod: boolean;
   hasSummerPeriod: boolean;
   periods: VacationPeriod[];
+  carryOverPeriods: VacationCarryOverPeriod[];
   restDays2027: string[]; // Todas as folgas calculadas em 2027 (YYYY-MM-DD)
 }
 

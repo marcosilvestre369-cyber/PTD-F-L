@@ -62,6 +62,7 @@ import {
   REST_CYCLE_SEQUENCE,
   VACATION_PHASES_2027,
   findDefaultVacationProfile,
+  getCarryOverVacationPeriodsForCollaborator,
   computeAllRestDaysForYear,
   getActiveVacationPhase,
   getPhaseConfig,
@@ -6663,6 +6664,8 @@ class StorageManager {
     const hasTenDayPeriod = periods.some(p => p.daysCount >= 10);
     const hasSummerPeriod = periods.some(p => p.isSummerPeriod);
 
+    const carryOverPeriods = getCarryOverVacationPeriodsForCollaborator(colab, restCycleWeek1Index);
+
     return {
       id: colab.id,
       mecanographicNumber: colab.mecanographicNumber,
@@ -6678,6 +6681,7 @@ class StorageManager {
       hasTenDayPeriod,
       hasSummerPeriod,
       periods,
+      carryOverPeriods,
       restDays2027: computeAllRestDaysForYear(VACATION_YEAR, restCycleWeek1Index),
     };
   }

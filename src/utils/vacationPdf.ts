@@ -172,13 +172,39 @@ export function exportVacationsPdf(
     },
   });
 
-  // Nota de rodapé com feriados oficiais de Portugal 2027
+  // Nota de rodapé com feriados oficiais de Portugal 2027 e férias transitadas do ano anterior
   const finalY = (doc as any).lastAutoTable?.finalY || 170;
-  if (finalY < 185) {
+  let noteY = finalY + 6;
+  const carryOverEntries = overview.collaborators.filter(
+    c => (c.carryOverPeriods || []).length > 0
+  );
+  if (carryOverEntries.length > 0 && noteY < 185) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(37, 99, 235);
+    doc.text(
+      `Férias do Ano Anterior (FA — não entram nas contas de ${overview.year}):`,
+      12,
+      noteY
+    );
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    const carryLine = carryOverEntries
+      .map(
+        c =>
+          `${c.name}: ${c.carryOverPeriods
+            .map(cp => `${formatDatePt(cp.startDate)} a ${formatDatePt(cp.endDate)} (${cp.daysCount}d úteis)`)
+            .join('  |  ')}`
+      )
+      .join('   ·   ');
+    doc.text(doc.splitTextToSize(carryLine, pageWidth - 24), 12, noteY + 4);
+    noteY += 10;
+  }
+  if (noteY < 192) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(30, 41, 59);
-    doc.text('Feriados Oficiais de Portugal 2027:', 12, finalY + 6);
+    doc.text('Feriados Oficiais de Portugal 2027:', 12, noteY);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.8);
     doc.setTextColor(71, 85, 105);
@@ -186,7 +212,7 @@ export function exportVacationsPdf(
       .map(h => `${formatDateShort(h.date)} ${h.name}`)
       .join('  ·  ');
     const wrapped = doc.splitTextToSize(holidaysLine, pageWidth - 24);
-    doc.text(wrapped, 12, finalY + 10);
+    doc.text(wrapped, 12, noteY + 4);
   }
 
   // ---------------- PÁGINAS DE MAPAS MENSAIS 2027 ----------------
@@ -215,9 +241,14 @@ export function exportVacationsPdf(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(203, 213, 225);
-    doc.text('Legenda: F = Férias  |  FL = Folga  |  FR = Feriado PT  |  P = Semana da Páscoa (Bloqueada)', pageWidth - 12, 10, {
-      align: 'right',
-    });
+    doc.text(
+      'Legenda: F = Férias 2027  |  FA = Férias Ano Anterior  |  FL = Folga  |  FR = Feriado PT  |  P = Páscoa (Bloqueada)',
+      pageWidth - 12,
+      10,
+      {
+        align: 'right',
+      }
+    );
 
     const dayHeaders: string[] = ['Colaborador'];
     for (let d = 1; d <= numDays; d++) {
@@ -253,6 +284,12 @@ export function exportVacationsPdf(
             vacDateSet.add(vd);
           }
         }
+        const carryOverDateSet = new Set<string>();
+        for (const cp of c.carryOverPeriods || []) {
+          for (const cd of cp.vacationDates) {
+            carryOverDateSet.add(cd);
+          }
+        }
 
         const row: any[] = [
           {
@@ -268,6 +305,7 @@ export function exportVacationsPdf(
             iso >= overview.easterBlockedRange.startDate &&
             iso <= overview.easterBlockedRange.endDate;
           const isVac = vacDateSet.has(iso);
+          const isCarryOver = carryOverDateSet.has(iso);
           const isRest = restSet.has(iso);
 
           if (isVac) {
@@ -275,6 +313,16 @@ export function exportVacationsPdf(
               content: 'F',
               styles: {
                 fillColor: [22, 163, 74],
+                textColor: [255, 255, 255],
+                fontStyle: 'bold',
+                halign: 'center',
+              },
+            });
+          } else if (isCarryOver) {
+            row.push({
+              content: 'FA',
+              styles: {
+                fillColor: [37, 99, 235],
                 textColor: [255, 255, 255],
                 fontStyle: 'bold',
                 halign: 'center',

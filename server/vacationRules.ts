@@ -1,6 +1,7 @@
 import type {
   Collaborator,
   ContractType,
+  VacationCarryOverPeriod,
   VacationHoliday,
   VacationPeriod,
   VacationPhaseConfig,
@@ -164,6 +165,68 @@ export function findDefaultVacationProfile(colab: Pick<Collaborator, 'mecanograp
   if (byNum) return byNum;
   const normName = normalizeNameBasic(colab.name);
   return DEFAULT_EFETIVO_PROFILES.find(p => p.normalizedName === normName);
+}
+
+// Períodos de férias transitados do ano anterior (2026) a gozar no mapa de 2027.
+// Não entram nas contas nem nas regras de marcação das férias de 2027.
+export interface DefaultCarryOverVacationConfig {
+  id: string;
+  mecanographicNumber: string;
+  normalizedName: string;
+  originYear: number;
+  startDate: string;
+  endDate: string;
+  note: string;
+}
+
+export const PREVIOUS_YEAR_VACATION_CARRYOVER_2027: ReadonlyArray<DefaultCarryOverVacationConfig> = [
+  {
+    id: 'carryover-436450-2026-1',
+    mecanographicNumber: '436450',
+    normalizedName: 'YASMIN SILVA',
+    originYear: 2026,
+    startDate: '2027-02-01',
+    endDate: '2027-02-14',
+    note: 'Férias por gozar do ano anterior (2026)',
+  },
+  {
+    id: 'carryover-436450-2026-2',
+    mecanographicNumber: '436450',
+    normalizedName: 'YASMIN SILVA',
+    originYear: 2026,
+    startDate: '2027-03-15',
+    endDate: '2027-03-21',
+    note: 'Férias por gozar do ano anterior (2026)',
+  },
+];
+
+export function getCarryOverVacationPeriodsForCollaborator(
+  colab: Pick<Collaborator, 'mecanographicNumber' | 'name'>,
+  restCycleWeek1Index: number
+): VacationCarryOverPeriod[] {
+  const num = String(colab.mecanographicNumber || '').trim();
+  const normName = normalizeNameBasic(colab.name);
+  const matched = PREVIOUS_YEAR_VACATION_CARRYOVER_2027.filter(
+    cfg => cfg.mecanographicNumber === num || cfg.normalizedName === normName
+  );
+  if (matched.length === 0) return [];
+
+  return matched.map(cfg => {
+    const vacationDates = enumerateDateSpan(cfg.startDate, cfg.endDate).filter(
+      d => !isHoliday2027(d) && !isRestDayForCollaborator(d, restCycleWeek1Index)
+    );
+    return {
+      id: cfg.id,
+      mecanographicNumber: num || cfg.mecanographicNumber,
+      collaboratorName: colab.name,
+      originYear: cfg.originYear,
+      startDate: cfg.startDate,
+      endDate: cfg.endDate,
+      vacationDates,
+      daysCount: vacationDates.length,
+      note: cfg.note,
+    };
+  });
 }
 
 export function parseIsoDateUtc(dateStr: string): Date {
@@ -937,6 +1000,17 @@ export function validateCollaboratorToggleDay(
   }
 
   // Caso 2: adicionar dia de férias (apenas 3 regras: sem feriado, sem folga, respeitar limite de dias)
+  const carryOverPeriods = getCarryOverVacationPeriodsForCollaborator(
+    collaborator,
+    collaborator.restCycleWeek1Index
+  );
+  if (carryOverPeriods.some(p => p.vacationDates.includes(date))) {
+    return {
+      valid: false,
+      error: `${formatDatePtShort(date)} já está assinalado como férias do ano anterior de ${collaborator.name} (não conta nos dias de ${VACATION_YEAR}).`,
+    };
+  }
+
   const holidayName = PORTUGAL_HOLIDAYS_2027_MAP.get(date);
   if (holidayName) {
     return {
