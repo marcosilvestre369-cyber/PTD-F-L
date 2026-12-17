@@ -109,6 +109,7 @@ import {
   loadCollectionsFromFirestore,
   loadAuditsFromFirestore,
   loadPendingGestorDataREventsFromFirestore,
+  loadTodayGestorDataREventsFromFirestore,
   loadProcessedGestorDataREventsFromFirestore,
   subscribePendingGestorDataREvents,
   markGestorDataREventProcessedInFirestore,
@@ -311,6 +312,8 @@ class StorageManager {
   private gestorDataRUnsubscribe: (() => void) | null = null;
   private gestorDataRListenerActive = false;
   private gestorDataRListenerHealthy = false;
+  private gestorDataRListenerDate: string | null = null;
+  private lastTodayHistoryReplayDate: string | null = null;
   private gestorDataRReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private processingGestorEventIds = new Set<string>();
   private deferredTodayGestorEvents = new Map<string, FirestoreGestorDataREventDoc>();
@@ -3204,7 +3207,9 @@ class StorageManager {
         this.startGestorDataRRealtimeSync();
         const todayStr = getLisbonDateTimeParts().dateStr;
         if (this.hasPendingGestorDataRTasksForDate(todayStr)) {
-          this.syncPendingGestorDataREventsFromFirestore(true).catch(err => {
+          this.syncPendingGestorDataREventsFromFirestore(true, {
+            includeTodayHistory: true,
+          }).catch(err => {
             console.warn('[GestorDataR] Erro na verificação inicial de eventos pendentes:', err);
           });
         }
@@ -5183,6 +5188,7 @@ class StorageManager {
     // Garantir preservação do histórico diário IP antes de substituir tarefas antigas
     const updatedIpRecords = this.snapshotTasksBeforeScheduleRemoval(removedTasks);
 
+    const publishNowIso = new Date().toISOString();
     const addedTasks: DailyTask[] = [];
     for (const nt of newTasks) {
       // Requisito: Administradores e Gestores Stocks & PDE não estão presentes nas tarefas operacionais
@@ -5197,6 +5203,7 @@ class StorageManager {
         nt.observation = prev.observation;
         nt.answeredAt = prev.answeredAt;
         nt.answeredBy = prev.answeredBy;
+        nt.updatedAt = prev.updatedAt || prev.answeredAt || publishNowIso;
         nt.history = [...prev.history];
       } else {
         const archived = this.findArchivedTaskRecord(
@@ -5209,7 +5216,9 @@ class StorageManager {
           nt.status = archived.status;
           nt.autoNotDoneAfterDeadline = archived.autoNotDoneAfterDeadline;
           nt.answeredAt = archived.answeredAt;
-          nt.updatedAt = archived.updatedAt || archived.answeredAt;
+          nt.updatedAt = archived.updatedAt || archived.answeredAt || publishNowIso;
+        } else if (!nt.updatedAt) {
+          nt.updatedAt = publishNowIso;
         }
       }
       this.store.tasks.push(nt);
@@ -7656,6 +7665,8 @@ class StorageManager {
     date?: string;
     matchMode?: 'COLLABORATOR' | 'DAY_FALLBACK' | 'ALL';
     matchingDayTasksCount?: number;
+    actorDayTasksCount?: number;
+    selectedTasksCount?: number;
     updatedCount?: number;
     alreadyCompletedCount?: number;
     skippedNonPendingCount?: number;
@@ -7669,9 +7680,26 @@ class StorageManager {
     }>;
   }> {
     const todayLisbon = getLisbonDateTimeParts().dateStr;
-    // Se a app externa enviar uma data futura (ex: data de validade do artigo), aplicar sempre ao dia de hoje
-    const targetDate =
-      payload.date && payload.date <= todayLisbon ? payload.date : todayLisbon;
+    // Se a ação (createdAt/timestamp) ocorreu hoje, aplicar ao dia de hoje mesmo que `date` contenha
+    // uma data de validade do artigo (passada ou futura).
+    let targetDate = todayLisbon;
+    if (payload.actionDate && payload.actionDate === todayLisbon) {
+      targetDate = todayLisbon;
+    } else if (
+      payload.date &&
+      payload.date <= todayLisbon &&
+      !isTaskStatusLockedForCollaborator(payload.date)
+    ) {
+      targetDate = payload.date;
+    } else if (
+      payload.actionDate &&
+      payload.actionDate <= todayLisbon &&
+      !isTaskStatusLockedForCollaborator(payload.actionDate)
+    ) {
+      targetDate = payload.actionDate;
+    } else if (payload.date && payload.date <= todayLisbon) {
+      targetDate = payload.date;
+    }
 
     if (isTaskStatusLockedForCollaborator(targetDate)) {
       return {
@@ -7692,11 +7720,12 @@ class StorageManager {
       ? this.resolveCollaboratorForIntegration(
           payload.mecanographicNumber,
           payload.collaboratorName,
-          matchingDayTasks
+          matchingDayTasks.length > 0 ? matchingDayTasks : dayTasks
         )
       : null;
 
     let selectedTasks: DailyTask[] = [];
+    let actorDayTasksCount = dayTasks.length;
     let matchMode: 'COLLABORATOR' | 'DAY_FALLBACK' | 'ALL' = 'COLLABORATOR';
 
     if (payload.scope === 'ALL') {
@@ -7714,6 +7743,9 @@ class StorageManager {
         };
       }
 
+      actorDayTasksCount = dayTasks.filter(task =>
+        this.doesTaskBelongToActor(task, resolvedActor, payload.collaboratorName)
+      ).length;
       selectedTasks = matchingDayTasks.filter(task =>
         this.doesTaskBelongToActor(task, resolvedActor, payload.collaboratorName)
       );
@@ -7803,7 +7835,7 @@ class StorageManager {
       );
 
       this.save();
-      await this.waitBrieflyForFirestore(Promise.all(syncOps));
+      await this.waitBrieflyForFirestore(Promise.all(syncOps), 4000);
     }
 
     return {
@@ -7812,6 +7844,8 @@ class StorageManager {
       date: targetDate,
       matchMode,
       matchingDayTasksCount: matchingDayTasks.length,
+      actorDayTasksCount,
+      selectedTasksCount: selectedTasks.length,
       updatedCount: updatedTasks.length,
       alreadyCompletedCount,
       skippedNonPendingCount,
@@ -7879,10 +7913,18 @@ class StorageManager {
     }
     this.gestorDataRListenerActive = false;
     this.gestorDataRListenerHealthy = false;
+    this.gestorDataRListenerDate = null;
   }
 
   private startGestorDataRRealtimeSync(): void {
-    if (this.gestorDataRListenerActive && this.gestorDataRListenerHealthy) return;
+    const todayStr = getLisbonDateTimeParts().dateStr;
+    if (
+      this.gestorDataRListenerActive &&
+      this.gestorDataRListenerHealthy &&
+      this.gestorDataRListenerDate === todayStr
+    ) {
+      return;
+    }
     const fbInfo = getFirebaseConfigInfo();
     const hasPrimary = fbInfo.connected || fbInfo.projectId !== 'não configurado';
     if (!hasPrimary && !hasExternalGestorDataRFirebaseConfig()) return;
@@ -7901,14 +7943,17 @@ class StorageManager {
           );
           this.stopGestorDataRRealtimeSync();
           this.scheduleGestorDataRReconnect();
-        }
+        },
+        todayStr
       );
       this.gestorDataRListenerActive = true;
       this.gestorDataRListenerHealthy = true;
-      console.log('[GestorDataR] Listener em tempo real ativo no Firestore (com recuperação automática).');
+      this.gestorDataRListenerDate = todayStr;
+      console.log(`[GestorDataR] Listener em tempo real ativo no Firestore para ${todayStr} (com recuperação automática).`);
     } catch (err) {
       this.gestorDataRListenerActive = false;
       this.gestorDataRListenerHealthy = false;
+      this.gestorDataRListenerDate = null;
       console.warn('[GestorDataR] Aviso ao ativar listener em tempo real:', err);
       this.scheduleGestorDataRReconnect();
     }
@@ -7918,35 +7963,42 @@ class StorageManager {
     if (this.deferredTodayGestorEvents.size > 0) {
       const pending = Array.from(this.deferredTodayGestorEvents.values());
       this.deferredTodayGestorEvents.clear();
-      await this.processFirestoreGestorDataRDocs(pending);
+      await this.processFirestoreGestorDataRDocs(pending, { ignoreLocalProcessedCache: true });
     }
-    await this.syncPendingGestorDataREventsFromFirestore(true);
+    await this.syncPendingGestorDataREventsFromFirestore(true, { includeTodayHistory: true });
   }
 
   private async processFirestoreGestorDataRDocs(
-    pendingDocs: FirestoreGestorDataREventDoc[]
+    pendingDocs: FirestoreGestorDataREventDoc[],
+    options?: { ignoreLocalProcessedCache?: boolean }
   ): Promise<number> {
     if (!pendingDocs || pendingDocs.length === 0) return 0;
     const todayLisbon = getLisbonDateTimeParts().dateStr;
+    const ignoreLocalCache = Boolean(options?.ignoreLocalProcessedCache);
     let totalTasksUpdated = 0;
 
     for (const docItem of pendingDocs) {
       const eventKey = `${docItem.source}:${docItem.collectionName}/${docItem.id}`;
       if (this.processingGestorEventIds.has(eventKey)) continue;
-      if (this.hasLocallyProcessedGestorEvent(eventKey)) continue;
+      if (!ignoreLocalCache && this.hasLocallyProcessedGestorEvent(eventKey)) continue;
       this.processingGestorEventIds.add(eventKey);
+
+      const wasAlreadyMarkedProcessedInRemote =
+        docItem.data.processed === true || docItem.data.docType === 'GESTOR_DATA_R_EVENT_PROCESSED';
 
       try {
         const parsed = parseGestorDataREventPayload(docItem.data);
         if (!parsed.ok) {
           console.warn(`[GestorDataR] Evento inválido (${eventKey}): ${parsed.error}`);
           this.rememberLocallyProcessedGestorEvent(eventKey);
-          await markGestorDataREventProcessedInFirestore(
-            docItem.id,
-            { status: 'INVALID', note: parsed.error },
-            docItem.collectionName,
-            docItem.source
-          );
+          if (!wasAlreadyMarkedProcessedInRemote) {
+            await markGestorDataREventProcessedInFirestore(
+              docItem.id,
+              { status: 'INVALID', note: parsed.error },
+              docItem.collectionName,
+              docItem.source
+            );
+          }
           continue;
         }
 
@@ -7954,53 +8006,68 @@ class StorageManager {
         if (!result.success) {
           console.warn(`[GestorDataR] Evento bloqueado/ignorado (${eventKey}): ${result.error}`);
           this.rememberLocallyProcessedGestorEvent(eventKey);
-          await markGestorDataREventProcessedInFirestore(
-            docItem.id,
-            {
-              status: result.statusCode === 409 ? 'LOCKED' : 'IGNORED',
-              note: result.error,
-            },
-            docItem.collectionName,
-            docItem.source
-          );
+          if (!wasAlreadyMarkedProcessedInRemote) {
+            await markGestorDataREventProcessedInFirestore(
+              docItem.id,
+              {
+                status: result.statusCode === 409 ? 'LOCKED' : 'IGNORED',
+                note: result.error,
+              },
+              docItem.collectionName,
+              docItem.source
+            );
+          }
           continue;
         }
 
         const updatedCount = result.updatedCount || 0;
         const alreadyCompleted = result.alreadyCompletedCount || 0;
+        const skippedNonPending = result.skippedNonPendingCount || 0;
+        const actorDayTasksCount = result.actorDayTasksCount || 0;
+        const selectedTasksCount = result.selectedTasksCount || 0;
         const matchingCount = result.matchingDayTasksCount || 0;
         totalTasksUpdated += updatedCount;
 
-        console.log(
-          `[GestorDataR] Firestore ${eventKey} -> ${parsed.data.event} (${result.date}): ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s), ${matchingCount} tarefa(s) alvo no dia.`
-        );
+        if (updatedCount > 0 || !wasAlreadyMarkedProcessedInRemote) {
+          console.log(
+            `[GestorDataR] Firestore ${eventKey} -> ${parsed.data.event} (${result.date}): ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s), ${selectedTasksCount} tarefa(s) do colaborador / ${matchingCount} no dia.`
+          );
+        }
 
-        const isPastDayEvent = Boolean(result.date && result.date < todayLisbon);
+        const isPastDayEvent = Boolean(
+          result.date && result.date < todayLisbon && isTaskStatusLockedForCollaborator(result.date)
+        );
+        const actorHasScheduleWithoutTargetTask = actorDayTasksCount > 0 && selectedTasksCount === 0;
 
         if (
           updatedCount > 0 ||
           alreadyCompleted > 0 ||
-          (result.skippedNonPendingCount || 0) > 0 ||
-          matchingCount > 0 ||
+          skippedNonPending > 0 ||
+          actorHasScheduleWithoutTargetTask ||
           isPastDayEvent
         ) {
           this.deferredTodayGestorEvents.delete(eventKey);
           this.rememberLocallyProcessedGestorEvent(eventKey);
-          await markGestorDataREventProcessedInFirestore(
-            docItem.id,
-            {
-              status: matchingCount > 0 || updatedCount > 0 || alreadyCompleted > 0 ? 'PROCESSED' : 'IGNORED',
-              updatedCount,
-              note:
-                updatedCount > 0 || alreadyCompleted > 0
-                  ? `${parsed.data.event} em ${result.date}: ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s).`
-                  : `${parsed.data.event} em ${result.date}: sem tarefa alvo atribuída neste dia.`,
-            },
-            docItem.collectionName,
-            docItem.source
-          );
+          if (!wasAlreadyMarkedProcessedInRemote || updatedCount > 0) {
+            await markGestorDataREventProcessedInFirestore(
+              docItem.id,
+              {
+                status:
+                  selectedTasksCount > 0 || updatedCount > 0 || alreadyCompleted > 0
+                    ? 'PROCESSED'
+                    : 'IGNORED',
+                updatedCount,
+                note:
+                  updatedCount > 0 || alreadyCompleted > 0
+                    ? `${parsed.data.event} em ${result.date}: ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s).`
+                    : `${parsed.data.event} em ${result.date}: colaborador sem tarefa R alvo neste dia.`,
+              },
+              docItem.collectionName,
+              docItem.source
+            );
+          }
         } else {
-          // Escala de hoje ainda não publicada: guardar em memória para aplicar assim que a escala for importada
+          // Escala de hoje do colaborador ainda não carregada/publicada: guardar em memória para aplicar assim que disponível
           this.deferredTodayGestorEvents.set(eventKey, docItem);
         }
       } finally {
@@ -8014,8 +8081,9 @@ class StorageManager {
   /**
    * Verificação inteligente orientada por atividade:
    * - 0 leituras se já não houver nenhuma tarefa pendente do Gestor de Data R no dia de hoje!
-   * - Quando ainda há tarefas pendentes, verifica no máximo 1x a cada 3 minutos (ou 60s se o listener estiver a reconectar).
-   * - Nunca bloqueia o carregamento (exceto uma pequena espera inicial de 1.2s na primeira entrada após arranque frio).
+   * - Na primeira entrada do dia (ou após reinício), inclui uma passagem de recuperação pelos eventos
+   *   de hoje (mesmo os já marcados processed:true anteriormente) para garantir que nada fica por assinalar.
+   * - Depois disso, verifica no máximo 1x a cada 3 minutos (ou 60s se o listener estiver a reconectar).
    */
   public async maybeTriggerGestorDataRSyncForDate(
     requestedDate?: string,
@@ -8025,22 +8093,25 @@ class StorageManager {
     if (requestedDate && requestedDate !== todayStr) return;
     if (!this.hasPendingGestorDataRTasksForDate(todayStr)) return;
 
-    if (!this.gestorDataRListenerHealthy) {
+    if (!this.gestorDataRListenerHealthy || this.gestorDataRListenerDate !== todayStr) {
       this.startGestorDataRRealtimeSync();
     }
 
     const now = Date.now();
     const minIntervalMs = this.gestorDataRListenerHealthy ? 180_000 : 60_000;
-    const isFirstSync = this.lastGestorDataRSyncAt === 0;
+    const needsTodayHistoryRecovery = this.lastTodayHistoryReplayDate !== todayStr;
+    const isFirstSync = this.lastGestorDataRSyncAt === 0 || needsTodayHistoryRecovery;
     if (!isFirstSync && now - this.lastGestorDataRSyncAt < minIntervalMs) {
       return;
     }
 
-    const syncPromise = this.syncPendingGestorDataREventsFromFirestore(true);
+    const syncPromise = this.syncPendingGestorDataREventsFromFirestore(true, {
+      includeTodayHistory: needsTodayHistoryRecovery,
+    });
     if (options?.allowBriefWaitOnFirstSync && isFirstSync) {
       await Promise.race([
         syncPromise.catch(() => 0),
-        new Promise<void>(resolve => setTimeout(resolve, 1200)),
+        new Promise<void>(resolve => setTimeout(resolve, 2500)),
       ]);
     } else {
       syncPromise.catch(err => {
@@ -8049,14 +8120,17 @@ class StorageManager {
     }
   }
 
-  public async syncPendingGestorDataREventsFromFirestore(force = false): Promise<number> {
+  public async syncPendingGestorDataREventsFromFirestore(
+    force = false,
+    options?: { includeTodayHistory?: boolean }
+  ): Promise<number> {
     const fbInfo = getFirebaseConfigInfo();
     const hasPrimary = fbInfo.connected || fbInfo.projectId !== 'não configurado';
     if (!hasPrimary && !hasExternalGestorDataRFirebaseConfig()) return 0;
 
-    if (!force) {
-      const todayStr = getLisbonDateTimeParts().dateStr;
-      if (!this.hasPendingGestorDataRTasksForDate(todayStr)) return 0;
+    const todayStr = getLisbonDateTimeParts().dateStr;
+    if (!force && !this.hasPendingGestorDataRTasksForDate(todayStr)) {
+      return 0;
     }
 
     if (this.gestorDataRSyncPromise) {
@@ -8065,16 +8139,40 @@ class StorageManager {
 
     const now = Date.now();
     const cooldownMs = this.gestorDataRListenerHealthy ? 180_000 : 60_000;
-    if (!force && now - this.lastGestorDataRSyncAt < cooldownMs) return 0;
+    const includeTodayHistory = Boolean(options?.includeTodayHistory);
+    if (!force && !includeTodayHistory && now - this.lastGestorDataRSyncAt < cooldownMs) return 0;
 
     this.lastGestorDataRSyncAt = now;
     this.gestorDataRSyncPromise = (async () => {
       try {
-        const pendingDocs = await loadPendingGestorDataREventsFromFirestore();
-        if (pendingDocs.length > 0) {
-          console.log(`[GestorDataR] Encontrados ${pendingDocs.length} evento(s) pendente(s) no Firestore.`);
+        const mergedMap = new Map<string, FirestoreGestorDataREventDoc>();
+        const pendingDocs = await loadPendingGestorDataREventsFromFirestore(todayStr);
+        for (const d of pendingDocs) {
+          mergedMap.set(`${d.source}:${d.collectionName}/${d.id}`, d);
         }
-        return await this.processFirestoreGestorDataRDocs(pendingDocs);
+
+        if (includeTodayHistory) {
+          const todayAllDocs = await loadTodayGestorDataREventsFromFirestore(todayStr);
+          for (const d of todayAllDocs) {
+            const k = `${d.source}:${d.collectionName}/${d.id}`;
+            if (!mergedMap.has(k)) {
+              mergedMap.set(k, d);
+            }
+          }
+          this.lastTodayHistoryReplayDate = todayStr;
+        }
+
+        const allDocs = Array.from(mergedMap.values());
+        if (allDocs.length > 0) {
+          console.log(
+            `[GestorDataR] Encontrados ${allDocs.length} evento(s) no Firestore${
+              includeTodayHistory ? ` (incl. recuperação de ${todayStr})` : ''
+            }.`
+          );
+        }
+        return await this.processFirestoreGestorDataRDocs(allDocs, {
+          ignoreLocalProcessedCache: includeTodayHistory,
+        });
       } catch (err) {
         console.warn('[GestorDataR] Erro ao processar eventos do Firestore:', err);
         return 0;
@@ -8266,7 +8364,7 @@ class StorageManager {
     // garantindo que qualquer colaborador que realmente adicionou/tratou um R hoje fica marcado como FEITA
     let replayedEventsUpdatedCount = 0;
     try {
-      const processedEvents = await loadProcessedGestorDataREventsFromFirestore();
+      const processedEvents = await loadProcessedGestorDataREventsFromFirestore(targetDate);
       for (const docItem of processedEvents) {
         const parsed = parseGestorDataREventPayload(docItem.data);
         if (!parsed.ok) continue;

@@ -6,6 +6,7 @@ export type GestorDataRScope = 'AUTO' | 'COLLABORATOR' | 'ALL';
 export interface ParsedGestorDataREvent {
   event: GestorDataREventType;
   date?: string;
+  actionDate?: string;
   mecanographicNumber?: string;
   collaboratorName?: string;
   article?: string;
@@ -171,6 +172,15 @@ function parseFlexibleDate(raw: unknown): { valid: boolean; value?: string } {
     return { valid: false };
   }
 
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const ms = raw > 1e12 ? raw : raw > 1e9 ? raw * 1000 : null;
+    if (ms !== null) {
+      const formatted = formatDateToLisbonYmd(new Date(ms));
+      return formatted ? { valid: true, value: formatted } : { valid: false };
+    }
+    return { valid: false };
+  }
+
   if (typeof raw !== 'string') {
     return { valid: false };
   }
@@ -182,9 +192,11 @@ function parseFlexibleDate(raw: unknown): { valid: boolean; value?: string } {
   if (!cleaned) return { valid: true, value: undefined };
   if (cleaned.length > 40) return { valid: false };
 
-  // 1) Formato exato AAAA-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
-    return isValidIsoDate(cleaned) ? { valid: true, value: cleaned } : { valid: false };
+  // 1) Formato exato AAAA-MM-DD ou AAAA/MM/DD
+  const isoSlashMatch = cleaned.match(/^(\d{4})[/-](\d{2})[/-](\d{2})$/);
+  if (isoSlashMatch) {
+    const iso = `${isoSlashMatch[1]}-${isoSlashMatch[2]}-${isoSlashMatch[3]}`;
+    return isValidIsoDate(iso) ? { valid: true, value: iso } : { valid: false };
   }
 
   // 2) Formato português DD/MM/AAAA ou DD-MM-AAAA
@@ -237,22 +249,31 @@ export function parseGestorDataREventPayload(
     };
   }
 
+  const rawActionTimestamp =
+    record.createdAt ?? record.timestamp ?? record.processedAt ?? record.updatedAt;
+  let actionDate: string | undefined;
+  if (rawActionTimestamp !== undefined && rawActionTimestamp !== null && rawActionTimestamp !== '') {
+    const tsRes = parseFlexibleDate(rawActionTimestamp);
+    if (tsRes.valid && tsRes.value) {
+      actionDate = tsRes.value;
+    }
+  }
+
   const explicitRawDate = record.date ?? record.data ?? record.eventDate;
   let parsedDate: string | undefined;
   if (explicitRawDate !== undefined && explicitRawDate !== null && explicitRawDate !== '') {
     const dateRes = parseFlexibleDate(explicitRawDate);
     if (!dateRes.valid) {
-      return { ok: false, error: 'Formato de data inválido. Use AAAA-MM-DD ou DD/MM/AAAA.' };
-    }
-    parsedDate = dateRes.value;
-  } else {
-    const fallbackTimestamp = record.createdAt ?? record.timestamp;
-    if (fallbackTimestamp !== undefined && fallbackTimestamp !== null && fallbackTimestamp !== '') {
-      const tsRes = parseFlexibleDate(fallbackTimestamp);
-      if (tsRes.valid && tsRes.value) {
-        parsedDate = tsRes.value;
+      if (actionDate) {
+        parsedDate = actionDate;
+      } else {
+        return { ok: false, error: 'Formato de data inválido. Use AAAA-MM-DD ou DD/MM/AAAA.' };
       }
+    } else {
+      parsedDate = dateRes.value;
     }
+  } else if (actionDate) {
+    parsedDate = actionDate;
   }
 
   const nestedUser =
@@ -266,13 +287,20 @@ export function parseGestorDataREventPayload(
     record.numeroMecanografico ??
     record.numMecanografico ??
     record.employeeNumber ??
+    record.employeeId ??
     record.mec ??
+    record.numero ??
+    record.colabNumber ??
+    record.staffNumber ??
+    record.operatorId ??
     record.collaboratorNumber ??
     record.collaboratorId ??
     record.userId ??
     nestedUser?.mecanographicNumber ??
     nestedUser?.mecanografico ??
     nestedUser?.employeeNumber ??
+    nestedUser?.employeeId ??
+    nestedUser?.numero ??
     nestedUser?.id;
 
   const mecRes = sanitizeOptionalString(rawMec, 32);
@@ -282,25 +310,57 @@ export function parseGestorDataREventPayload(
 
   const rawName =
     record.collaboratorName ??
+    record.colaboradorNome ??
     record.colaborador ??
     record.nomeColaborador ??
     record.nome ??
+    record.displayName ??
+    record.userDisplayName ??
     record.userName ??
     record.username ??
     record.name ??
+    record.operator ??
+    record.operador ??
+    record.funcionario ??
+    record.responsavel ??
+    record.utilizador ??
+    record.actor ??
     record.author ??
+    record.addedBy ??
     record.createdBy ??
     record.treatedBy ??
+    record.updatedBy ??
+    record.completedBy ??
     record.tratadoPor ??
     record.adicionadoPor ??
     (typeof record.user === 'string' ? record.user : undefined) ??
     nestedUser?.collaboratorName ??
+    nestedUser?.displayName ??
+    nestedUser?.fullName ??
     nestedUser?.name ??
     nestedUser?.nome;
 
   const nameRes = sanitizeOptionalString(rawName, 120, { truncate: true });
   if (!nameRes.valid) {
     return { ok: false, error: 'Campo "collaboratorName" inválido.' };
+  }
+
+  let finalMec = mecRes.value;
+  let finalName = nameRes.value;
+  if (!finalMec && !finalName) {
+    const rawEmail = record.email ?? record.userEmail ?? nestedUser?.email;
+    if (typeof rawEmail === 'string' && rawEmail.includes('@')) {
+      const localPart = rawEmail.split('@')[0].trim();
+      const digitsMatch = localPart.match(/\b(\d{4,10})\b/);
+      if (digitsMatch) {
+        finalMec = digitsMatch[1];
+      } else {
+        const nameCandidate = localPart.replace(/[._-]+/g, ' ').replace(/\s+/g, ' ').trim();
+        if (nameCandidate.length >= 2) {
+          finalName = nameCandidate.slice(0, 120);
+        }
+      }
+    }
   }
 
   const articleRes = sanitizeOptionalString(
@@ -345,8 +405,9 @@ export function parseGestorDataREventPayload(
     data: {
       event,
       date: parsedDate,
-      mecanographicNumber: mecRes.value,
-      collaboratorName: nameRes.value,
+      ...(actionDate ? { actionDate } : {}),
+      mecanographicNumber: finalMec,
+      collaboratorName: finalName,
       article: articleRes.value,
       sku: skuRes.value,
       details: detailsRes.value,

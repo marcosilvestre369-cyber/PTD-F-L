@@ -21,7 +21,7 @@
     "dotenv": "^17.2.3",
     "esbuild": "^0.28.2",
     "express": "^4.21.2",
-    "firebase": "^13.2.0",
+    "firebase": "^13.5.1",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
     "lucide-react": "^0.546.0",
@@ -44,6 +44,7 @@
   },
   "overrides": {
     "@grpc/grpc-js": "^1.14.5",
+    "@opentelemetry/core": "^3.2.0",
     "esbuild": "$esbuild",
     "websocket-driver": "^0.8.1"
   }
