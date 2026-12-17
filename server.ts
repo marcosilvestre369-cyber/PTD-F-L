@@ -415,8 +415,8 @@ app.post('/api/weeks/add-next', authenticateToken, requireRole(['ADMIN']), limit
   });
 }, { timeoutMs: HEAVY_TASK_TIMEOUT_MS, label: 'weeks:add-next' }));
 
-// 3. Tarefas do dia e Desempenho/Pontuação Anual (servidos diretamente da RAM sem bloquear no Firestore)
-app.get('/api/tasks', authenticateToken, limited((req, res) => {
+// 3. Tarefas do dia e Desempenho/Pontuação Anual (servidos diretamente da RAM com sincronização inteligente do Gestor de Data R)
+app.get('/api/tasks', authenticateToken, limited(async (req, res) => {
   const { date, collaboratorNumber } = req.query as { date?: string; collaboratorNumber?: string };
   const user = req.user!;
   const canViewAll = user.role === 'ADMIN' || user.role === 'ADMIN_2';
@@ -426,6 +426,9 @@ app.get('/api/tasks', authenticateToken, limited((req, res) => {
       error: 'Acesso restrito: colaboradores apenas podem consultar tarefas da semana a decorrer (e da semana anterior nas primeiras 3 horas da nova semana).',
     });
   }
+
+  const effectiveDate = date || getLisbonDateTimeParts().dateStr;
+  await storage.maybeTriggerGestorDataRSyncForDate(effectiveDate, { allowBriefWaitOnFirstSync: true });
 
   const targetNumber = canViewAll && collaboratorNumber ? collaboratorNumber : user.mecanographicNumber;
 
@@ -449,6 +452,8 @@ app.get('/api/tasks/performance', authenticateToken, limited((req, res) => {
     });
   }
 
+  void storage.maybeTriggerGestorDataRSyncForDate(effectiveDate);
+
   const targetNumber = canViewAll
     ? (collaboratorNumber && collaboratorNumber !== 'TODOS' ? collaboratorNumber : undefined)
     : user.mecanographicNumber;
@@ -458,7 +463,7 @@ app.get('/api/tasks/performance', authenticateToken, limited((req, res) => {
 }, { label: 'tasks:performance' }));
 
 // Endpoint combinado para acelerar o carregamento inicial da aba Tarefas (1 pedido em vez de 4-5)
-app.get('/api/tasks/bootstrap', authenticateToken, limited((req, res) => {
+app.get('/api/tasks/bootstrap', authenticateToken, limited(async (req, res) => {
   const { date, collaboratorNumber, includeCollaborators } = req.query as {
     date?: string;
     collaboratorNumber?: string;
@@ -473,6 +478,8 @@ app.get('/api/tasks/bootstrap', authenticateToken, limited((req, res) => {
       error: 'Acesso restrito: colaboradores apenas podem consultar tarefas da semana a decorrer (e da semana anterior nas primeiras 3 horas da nova semana).',
     });
   }
+
+  await storage.maybeTriggerGestorDataRSyncForDate(effectiveDate, { allowBriefWaitOnFirstSync: true });
 
   const isViewingAll = canViewAll && (!collaboratorNumber || collaboratorNumber === 'TODOS');
   const targetNumber = isViewingAll

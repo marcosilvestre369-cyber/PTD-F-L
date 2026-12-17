@@ -16,7 +16,6 @@ import {
   limit,
   onSnapshot,
   writeBatch,
-  getDocFromServer,
   Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -229,28 +228,10 @@ export function initFirebase(): Firestore | null {
     activeDatabaseId = databaseId;
     isInitialized = true;
     console.log(`[Firebase] Conectado com sucesso ao Firestore (${config.projectId} / ${databaseId})`);
-
-    // Validar conexão conforme diretivas (em background sem bloquear)
-    testConnection(db).catch(() => {});
     return db;
   } catch (error) {
     console.error('[Firebase] Erro ao inicializar Firestore:', error);
     return null;
-  }
-}
-
-async function testConnection(firestoreDb: Firestore) {
-  try {
-    await withTimeout(
-      getDocFromServer(doc(firestoreDb, 'test', 'connection')).then(() => true),
-      FIRESTORE_OP_TIMEOUT_MS,
-      'testConnection',
-      false
-    );
-  } catch (error: any) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('[Firebase] Aviso de conexão offline:', error.message);
-    }
   }
 }
 
@@ -561,6 +542,7 @@ export interface FirestoreSyncMeta {
   id: string;
   docType: 'SYNC_META';
   collections: Partial<Record<SyncCollectionName, string>>;
+  deletions?: Partial<Record<SyncCollectionName, string>>;
   updatedAt: string;
   updatedByInstance?: string;
 }
@@ -588,6 +570,8 @@ export async function fetchFirestoreSyncMeta(): Promise<FirestoreSyncMeta | null
       id: SYNC_META_DOC_ID,
       docType: 'SYNC_META',
       collections: data.collections,
+      deletions:
+        data.deletions && typeof data.deletions === 'object' ? data.deletions : undefined,
       updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
       updatedByInstance:
         typeof data.updatedByInstance === 'string' ? data.updatedByInstance : undefined,
@@ -599,11 +583,12 @@ export async function fetchFirestoreSyncMeta(): Promise<FirestoreSyncMeta | null
 }
 
 /**
- * Atualiza o documento sentinela com os timestamps mais recentes das coleções alteradas.
+ * Atualiza o documento sentinela com os timestamps mais recentes das coleções alteradas/apagadas.
  */
 export async function updateFirestoreSyncMeta(
   collectionsPatch: Partial<Record<SyncCollectionName, string>>,
-  instanceId: string
+  instanceId: string,
+  deletionsPatch?: Partial<Record<SyncCollectionName, string>>
 ): Promise<boolean> {
   if (isFirestoreInQuotaBackoff()) return false;
   const firestore = initFirebase();
@@ -614,6 +599,9 @@ export async function updateFirestoreSyncMeta(
       id: SYNC_META_DOC_ID,
       docType: 'SYNC_META',
       collections: collectionsPatch,
+      ...(deletionsPatch && Object.keys(deletionsPatch).length > 0
+        ? { deletions: deletionsPatch }
+        : {}),
       updatedAt: new Date().toISOString(),
       updatedByInstance: instanceId,
     });
@@ -633,6 +621,7 @@ export async function updateFirestoreSyncMeta(
 
 export interface FirestoreLoadedData {
   loadedCollections: SyncCollectionName[];
+  deltaCollections: SyncCollectionName[];
   collaborators?: Collaborator[];
   articles?: Article[];
   tasks?: DailyTask[];
@@ -646,18 +635,29 @@ export interface FirestoreLoadedData {
   salesPopupAcks?: SalesPopupAck[];
   ipDayRecords?: IpDayRecord[];
   legacyIpaStatisticIds?: string[];
+  staleProcessedGestorEventIds?: string[];
   vacationPeriods?: VacationPeriod[];
   vacationPopupAcks?: VacationPopupAck[];
   chfVacationRecords?: ChfVacationRecord[];
   pendingGestorDataREvents?: FirestoreGestorDataREventDoc[];
 }
 
+export const DELTA_SUPPORTED_COLLECTIONS: ReadonlySet<SyncCollectionName> = new Set([
+  'tasks',
+  'stocks',
+  'pdes',
+  'collaborators',
+  'articles',
+  'statistics',
+]);
+
 /**
- * Carrega apenas as coleções solicitadas do Firestore (hidratação incremental ou total),
- * poupando milhares de unidades de leitura em arranques quentes.
+ * Carrega apenas as coleções solicitadas do Firestore (com suporte a consultas delta por updatedAt),
+ * poupando milhares de unidades de leitura em arranques quentes e frios.
  */
 export async function loadCollectionsFromFirestore(
-  collectionsToLoad: ReadonlyArray<SyncCollectionName>
+  collectionsToLoad: ReadonlyArray<SyncCollectionName>,
+  options?: { deltaSince?: Partial<Record<SyncCollectionName, string>> }
 ): Promise<FirestoreLoadedData | null> {
   if (isFirestoreInQuotaBackoff()) return null;
   const firestore = initFirebase();
@@ -665,8 +665,11 @@ export async function loadCollectionsFromFirestore(
 
   const uniqueCols = Array.from(new Set(collectionsToLoad));
   if (uniqueCols.length === 0) {
-    return { loadedCollections: [] };
+    return { loadedCollections: [], deltaCollections: [] };
   }
+
+  const deltaSince = options?.deltaSince || {};
+  const deltaCols: SyncCollectionName[] = [];
 
   try {
     const loadChunked = async () => {
@@ -675,7 +678,15 @@ export async function loadCollectionsFromFirestore(
       for (let i = 0; i < uniqueCols.length; i += CHUNK_SIZE) {
         const slice = uniqueCols.slice(i, i + CHUNK_SIZE);
         const chunkSnaps = await Promise.all(
-          slice.map(async name => [name, await getDocs(collection(firestore, name))] as const)
+          slice.map(async name => {
+            const sinceIso = deltaSince[name];
+            if (sinceIso && DELTA_SUPPORTED_COLLECTIONS.has(name)) {
+              deltaCols.push(name);
+              const q = query(collection(firestore, name), where('updatedAt', '>', sinceIso));
+              return [name, await getDocs(q)] as const;
+            }
+            return [name, await getDocs(collection(firestore, name))] as const;
+          })
         );
         for (const [name, snap] of chunkSnaps) {
           results.set(name, snap);
@@ -697,6 +708,7 @@ export async function loadCollectionsFromFirestore(
 
     const out: FirestoreLoadedData = {
       loadedCollections: uniqueCols,
+      deltaCollections: deltaCols,
     };
 
     const tasksSnap = snapMap.get('tasks');
@@ -789,6 +801,8 @@ export async function loadCollectionsFromFirestore(
       const vacationPopupAcks: VacationPopupAck[] = [];
       const chfVacationRecords: ChfVacationRecord[] = [];
       const pendingGestorDataREvents: FirestoreGestorDataREventDoc[] = [];
+      const staleProcessedGestorEventIds: string[] = [];
+      const processedEventCutoffIso = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
 
       statisticsSnap.forEach(d => {
         const data = d.data() as any;
@@ -803,6 +817,10 @@ export async function loadCollectionsFromFirestore(
             collectionName: 'statistics',
             data,
           });
+        } else if (data.docType === 'GESTOR_DATA_R_EVENT_PROCESSED') {
+          if (typeof data.processedAt === 'string' && data.processedAt < processedEventCutoffIso) {
+            staleProcessedGestorEventIds.push(d.id);
+          }
         } else if (data.docType === 'SALES_ENTRY' || docId.startsWith('sales-day-')) {
           if (typeof data.date === 'string' && typeof data.amount === 'number') {
             salesEntries.push(data as DailySalesEntry);
@@ -888,14 +906,16 @@ export async function loadCollectionsFromFirestore(
       out.salesPopupAcks = salesPopupAcks;
       out.ipDayRecords = ipDayRecords;
       out.legacyIpaStatisticIds = legacyIpaStatisticIds;
+      out.staleProcessedGestorEventIds = staleProcessedGestorEventIds;
       out.vacationPeriods = vacationPeriods;
       out.vacationPopupAcks = vacationPopupAcks;
       out.chfVacationRecords = chfVacationRecords;
       out.pendingGestorDataREvents = pendingGestorDataREvents;
     }
 
+    const modeSuffix = deltaCols.length > 0 ? ` [delta: ${deltaCols.join(', ')}]` : '';
     console.log(
-      `[Firebase] Hidratação concluída (${uniqueCols.join(', ')}): ${out.tasks?.length ?? '-'} tarefas, ${out.meals?.length ?? '-'} refeições, ${out.stocks?.length ?? '-'} stocks, ${out.pdes?.length ?? '-'} PDEs, ${out.imports?.length ?? '-'} importações, ${out.collaborators?.length ?? '-'} colaboradores, ${out.articles?.length ?? '-'} artigos.`
+      `[Firebase] Hidratação concluída (${uniqueCols.join(', ')})${modeSuffix}: ${out.tasks?.length ?? '-'} tarefas, ${out.meals?.length ?? '-'} refeições, ${out.stocks?.length ?? '-'} stocks, ${out.pdes?.length ?? '-'} PDEs, ${out.imports?.length ?? '-'} importações, ${out.collaborators?.length ?? '-'} colaboradores, ${out.articles?.length ?? '-'} artigos.`
     );
 
     return out;
@@ -1069,12 +1089,12 @@ async function queryPendingEventsFromFirestoreInstance(
           ? query(
               collection(firestore, collectionName),
               where('docType', '==', 'GESTOR_DATA_R_EVENT'),
-              limit(50)
+              limit(250)
             )
           : query(
               collection(firestore, collectionName),
               where('processed', '==', false),
-              limit(50)
+              limit(250)
             );
 
       const snap = await withTimeout(
@@ -1093,9 +1113,9 @@ async function queryPendingEventsFromFirestoreInstance(
       }
     } catch (err) {
       if (isPermissionDeniedError(err)) {
-        deniedCollectionsUntil.set(denyKey, Date.now() + 10 * 60 * 1000);
+        deniedCollectionsUntil.set(denyKey, Date.now() + 2 * 60 * 60 * 1000);
         console.warn(
-          `[Firebase] Coleção "${collectionName}" (${source}) sem permissão de leitura; a ignorar temporariamente.`
+          `[Firebase] Coleção "${collectionName}" (${source}) sem permissão de leitura; a ignorar durante 2h.`
         );
       } else {
         noteFirestoreError(`loadPendingGestorDataREvents(${source}:${collectionName})`, err);
@@ -1103,11 +1123,11 @@ async function queryPendingEventsFromFirestoreInstance(
     }
   };
 
-  // 1) Coleção 'statistics' com docType == 'GESTOR_DATA_R_EVENT'
-  await runCollectionQuery('statistics', 'statistics_doctype');
-
-  // 2) Coleção dedicada 'gestor_data_r_events' com processed == false
+  // 1) Coleção dedicada 'gestor_data_r_events' com processed == false
   await runCollectionQuery('gestor_data_r_events', 'processed_false');
+
+  // 2) Coleção 'statistics' com docType == 'GESTOR_DATA_R_EVENT'
+  await runCollectionQuery('statistics', 'statistics_doctype');
 
   // 3) Coleção personalizada opcional (se definida em GESTOR_DATA_R_FIREBASE_COLLECTION)
   if (
@@ -1123,12 +1143,12 @@ async function queryPendingEventsFromFirestoreInstance(
 }
 
 /**
- * Escuta em tempo real (onSnapshot com limit(50)) novos eventos pendentes do Gestor de Data R.
- * Custa apenas 1 leitura no arranque e 0 leituras em repouso, eliminando milhares de leituras/dia
- * causadas por polling periódico com getDocs().
+ * Escuta em tempo real (onSnapshot com limit(250)) novos eventos pendentes do Gestor de Data R.
+ * Comunica falhas de ligação via onError para permitir recuperação automática e fallback fiável.
  */
 export function subscribePendingGestorDataREvents(
-  onEvents: (docs: FirestoreGestorDataREventDoc[]) => void
+  onEvents: (docs: FirestoreGestorDataREventDoc[]) => void,
+  onError?: (source: GestorDataREventSource, collectionName: string, err: unknown) => void
 ): () => void {
   const unsubscribers: Unsubscribe[] = [];
 
@@ -1138,17 +1158,21 @@ export function subscribePendingGestorDataREvents(
     collectionName: string,
     queryMode: 'statistics_doctype' | 'processed_false'
   ) => {
+    const denyKey = `${source}:${collectionName}`;
+    const deniedUntil = deniedCollectionsUntil.get(denyKey) || 0;
+    if (Date.now() < deniedUntil) return;
+
     const q =
       queryMode === 'statistics_doctype'
         ? query(
             collection(firestore, collectionName),
             where('docType', '==', 'GESTOR_DATA_R_EVENT'),
-            limit(50)
+            limit(250)
           )
         : query(
             collection(firestore, collectionName),
             where('processed', '==', false),
-            limit(50)
+            limit(250)
           );
 
     const unsub = onSnapshot(
@@ -1168,7 +1192,7 @@ export function subscribePendingGestorDataREvents(
       },
       err => {
         if (isPermissionDeniedError(err)) {
-          deniedCollectionsUntil.set(`${source}:${collectionName}`, Date.now() + 30 * 60 * 1000);
+          deniedCollectionsUntil.set(denyKey, Date.now() + 2 * 60 * 60 * 1000);
           console.warn(
             `[Firebase] Listener GestorDataR desativado em "${collectionName}" (${source}) por falta de permissão.`
           );
@@ -1179,6 +1203,9 @@ export function subscribePendingGestorDataREvents(
           }
         } else {
           noteFirestoreError(`onSnapshot(${source}:${collectionName})`, err);
+          if (onError) {
+            onError(source, collectionName, err);
+          }
         }
       }
     );
