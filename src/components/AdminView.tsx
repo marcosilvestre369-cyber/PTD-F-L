@@ -32,7 +32,7 @@ import {
   History,
   Pencil,
   X,
-  Sprout,
+  Settings,
 } from 'lucide-react';
 
 const REST_CYCLE_OPTIONS: ReadonlyArray<{ index: number; label: string }> = [
@@ -690,9 +690,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onWeekAdded }) => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-line">
         <div>
           <div className="flex items-center gap-2">
-            <Sprout className="w-5 h-5 text-primary shrink-0" />
+            <Settings className="w-5 h-5 text-primary shrink-0" />
             <h1 className="text-xl font-bold text-on-surface tracking-tight">
-              Administração
+              Definições
             </h1>
             <span className="text-xs text-on-surface-subtle font-medium">
               · Acesso Restrito

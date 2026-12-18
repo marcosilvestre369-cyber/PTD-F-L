@@ -2,9 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { Collaborator, DailyTask, MealSchedule, TaskStatus, ShiftStatusInfo, TaskPerformanceResponse, CollaboratorIpScore } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { formatDatePt, isTaskStatusLockedForCollaborator } from '../utils/date.ts';
+import { PtdBoardIcon } from './MainMenuView.tsx';
 import {
   Salad,
-  ClipboardCheck,
   Sprout,
   Clock,
   CheckCircle2,
@@ -578,9 +578,9 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-line min-w-0">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <ClipboardCheck className="w-5 h-5 text-primary shrink-0" />
+            <PtdBoardIcon className="w-5 h-5 text-primary shrink-0" />
             <h1 className="text-xl font-bold text-on-surface tracking-tight">
-              Tarefas e Refeições da Secção
+              Tarefas
             </h1>
             {shiftStatus && (
               <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold border ${

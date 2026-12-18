@@ -339,7 +339,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                 : 'bg-danger-tint text-danger-ink border-danger-border'
             }`}
           >
-            {rec.type === 'EXCESSO' ? 'Excesso' : 'Rotura/Revisão'}
+            {rec.type === 'EXCESSO' ? 'Excesso' : 'Pedido de Reforço'}
           </span>
         </td>
 
@@ -381,7 +381,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
           ) : (
             <div className="space-y-0.5">
               <div className="font-semibold text-danger-ink">
-                Revisão de Parâmetros Necessária
+                Pedido de Reforço
               </div>
               {rec.observation && (
                 <div className="text-[11px] text-on-surface-subtle italic">
@@ -471,14 +471,14 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
           <div className="flex items-center gap-2">
             <ShoppingBasket className="w-5 h-5 text-primary shrink-0" />
             <h1 className="text-xl font-bold text-on-surface tracking-tight">
-              Controlo de Stocks
+              Stocks
             </h1>
             <span className="text-xs text-on-surface-subtle font-medium">
               · Frutas e Legumes
             </span>
           </div>
           <p className="text-xs text-on-surface-muted mt-1">
-            Registo operacional de excessos, roturas frequentes e ciclo de tratamento.
+            Registo operacional de excessos, pedidos de reforço e ciclo de tratamento.
           </p>
         </div>
 
@@ -498,7 +498,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
               className="flex items-center gap-1.5 px-4 py-2 bg-surface-card hover:bg-danger-tint text-danger-ink border border-danger-border rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <AlertTriangle className="w-4 h-4 text-danger" />
-              <span>Rotura / Revisão</span>
+              <span>Pedido de Reforço</span>
             </button>
           </div>
         )}
@@ -529,7 +529,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
               >
                 <option value="" className="bg-surface-card text-on-surface">Todos</option>
                 <option value="EXCESSO" className="bg-surface-card text-on-surface">Excesso de Stock</option>
-                <option value="ROTURA" className="bg-surface-card text-on-surface">Rotura Frequente</option>
+                <option value="ROTURA" className="bg-surface-card text-on-surface">Pedido de Reforço</option>
               </select>
             </div>
 
@@ -603,7 +603,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                 Sem ocorrências de stock para {formatDatePt(selectedDate)}
               </div>
               <p className="text-xs text-on-surface-muted max-w-md leading-relaxed">
-                Utilize as ações acima para registar excesso de stock em caixas ou sinalizar artigos em rotura frequente.
+                Utilize as ações acima para registar excesso de stock em caixas ou registar um pedido de reforço.
               </p>
             </div>
           </div>
@@ -679,12 +679,12 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
             <div className="px-5 py-4 border-b border-line flex items-center justify-between bg-surface-container text-on-surface">
               <div>
                 <h2 className="text-base font-bold text-on-surface tracking-tight">
-                  {recordType === 'EXCESSO' ? 'Registar Excesso de Stock' : 'Sinalizar Rotura Frequente'}
+                  {recordType === 'EXCESSO' ? 'Registar Excesso de Stock' : 'Registar Pedido de Reforço'}
                 </h2>
                 <p className="text-xs text-on-surface-muted">
                   {recordType === 'EXCESSO'
                     ? 'Registo diário de caixas em excesso com data R\'s ou Validade.'
-                    : 'Registo de artigos em rotura que exigem revisão de parâmetros de encomenda.'}
+                    : 'Registo de artigos que necessitam de pedido de reforço.'}
                 </p>
               </div>
               <button
@@ -741,7 +741,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                       : 'text-on-surface-muted hover:text-on-surface'
                   }`}
                 >
-                  Rotura Frequente / Revisão
+                  Pedido de Reforço
                 </button>
               </div>
 
@@ -787,7 +787,7 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                             Já existe um processo de{' '}
                             {recentArticleCooldown.record.type === 'EXCESSO'
                               ? 'Excesso de Stock'
-                              : 'Rotura/Revisão'}{' '}
+                              : 'Pedido de Reforço'}{' '}
                             para este artigo em {formatDatePt(recentArticleCooldown.record.registrationDate)}.
                           </p>
                           <p className="text-[11px] leading-snug">
@@ -951,15 +951,15 @@ export const StocksView: React.FC<StocksViewProps> = ({ currentUser, selectedDat
                 </div>
               )}
 
-              {/* Campos específicos de Rotura / Revisão */}
+              {/* Campos específicos de Pedido de Reforço */}
               {recordType === 'ROTURA' && (
                 <div className="p-3.5 bg-danger-tint rounded-xl border border-danger-border text-xs text-danger-ink space-y-1.5">
                   <div className="font-bold flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-danger shrink-0" />
-                    <span>Revisão de Parâmetros Necessária</span>
+                    <span>Pedido de Reforço</span>
                   </div>
                   <p className="text-[11px] leading-relaxed">
-                    O registo sinaliza a necessidade de revisão de encomenda. Não exige caixas nem data de validade.
+                    O registo sinaliza a necessidade de pedido de reforço. Não exige caixas nem data de validade.
                   </p>
                 </div>
               )}

@@ -348,7 +348,7 @@ export const PdeView: React.FC<PdeViewProps> = ({ currentUser }) => {
           </span>
           <div>
             <h1 className="text-lg sm:text-xl font-bold text-on-surface tracking-tight">
-              PDE · Pedidos de Qualidade
+              PDE
             </h1>
             <p className="text-xs sm:text-sm text-on-surface-muted mt-0.5">
               Controlo de anomalias na receção de mercadoria. Válido apenas para artigos chegados no próprio dia.

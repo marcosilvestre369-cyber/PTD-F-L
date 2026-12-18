@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { api } from '../services/api.ts';
 import { Collaborator } from '../types/index.ts';
-import { AlertCircle, ArrowRight, User, Sun, Moon, Sprout } from 'lucide-react';
+import { AlertCircle, ArrowRight, User, Sprout } from 'lucide-react';
 import heroProduceImg from '../assets/images/fresh_produce_login_hero_1796066675431.jpg';
 import brandIconImg from '../assets/images/fresh_produce_brand_icon_1796066674915.jpg';
 
@@ -10,11 +10,9 @@ interface AuthModalProps {
     user: Collaborator,
     availableDates?: { date: string; label: string; week: string }[]
   ) => void;
-  theme: 'light' | 'dark';
-  onToggleTheme: () => void;
 }
 
-export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, theme, onToggleTheme }) => {
+export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
   const [mecanographicNumber, setMecanographicNumber] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -45,17 +43,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, theme, onToggle
   };
 
   return (
-    <div className="min-h-screen bg-surface flex items-center justify-center px-4 pt-16 pb-6 sm:p-6 sm:pt-16 md:p-6 relative">
-      {/* Alternar Modo Claro / Escuro */}
-      <button
-        type="button"
-        onClick={onToggleTheme}
-        title={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
-        aria-label={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
-        className="fixed top-3 right-3 sm:top-4 sm:right-4 z-50 p-2.5 rounded-lg bg-surface-card/95 backdrop-blur-xs border border-line shadow-sm text-on-surface-muted hover:text-on-surface hover:bg-surface-container transition-colors cursor-pointer"
-      >
-        {theme === 'dark' ? <Sun className="w-4 h-4 text-primary" /> : <Moon className="w-4 h-4" />}
-      </button>
+    <div className="min-h-screen bg-surface flex items-center justify-center p-4 sm:p-6 relative">
 
       <div className="bg-surface-card rounded-2xl border border-line max-w-4xl w-full overflow-hidden grid grid-cols-1 md:grid-cols-12 items-stretch shadow-sm">
         {/* Painel Visual Temático — Secção Frutas e Legumes */}

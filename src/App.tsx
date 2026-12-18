@@ -13,10 +13,13 @@ import { api } from './services/api.ts';
 import { getTodayDateString } from './utils/date.ts';
 import { Navbar } from './components/Navbar.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
-import { TasksView } from './components/TasksView.tsx';
+import { MainMenuView, AppView } from './components/MainMenuView.tsx';
 import { Leaf } from 'lucide-react';
 
-// Code-splitting: carregar abas secundárias e bibliotecas pesadas (PDF/Excel) apenas quando acedidas
+// Code-splitting: carregar vistas e bibliotecas pesadas (PDF/Excel) apenas quando acedidas a partir do Menu
+const TasksView = lazy(() =>
+  import('./components/TasksView.tsx').then(m => ({ default: m.TasksView }))
+);
 const StocksView = lazy(() =>
   import('./components/StocksView.tsx').then(m => ({ default: m.StocksView }))
 );
@@ -61,7 +64,7 @@ interface AvailableDate {
 export default function App() {
   const [currentUser, setCurrentUser] = useState<Collaborator | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
-  const [activeTab, setActiveTab] = useState<'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'ferias_chf' | 'admin'>('tarefas');
+  const [activeTab, setActiveTab] = useState<AppView>('menu');
   const [availableDates, setAvailableDates] = useState<AvailableDate[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>(getTodayDateString());
   const [salesPopupData, setSalesPopupData] = useState<CollaboratorSalesPopupData | null>(null);
@@ -156,7 +159,7 @@ export default function App() {
       if (api.getToken()) {
         const res = await api.getMe();
         setCurrentUser(res.user);
-        setActiveTab(res.user.role === 'GESTOR_STOCKS_PDE' ? 'stocks' : 'tarefas');
+        setActiveTab('menu');
         if (Array.isArray(res.availableDates)) {
           applyAvailableDates(res.availableDates);
         } else {
@@ -174,7 +177,7 @@ export default function App() {
 
   const handleLoginSuccess = (user: Collaborator, initialDates?: AvailableDate[]) => {
     setCurrentUser(user);
-    setActiveTab(user.role === 'GESTOR_STOCKS_PDE' ? 'stocks' : 'tarefas');
+    setActiveTab('menu');
     if (Array.isArray(initialDates)) {
       applyAvailableDates(initialDates);
     } else {
@@ -188,7 +191,7 @@ export default function App() {
     setCurrentUser(null);
     setSalesPopupData(null);
     setVacationPopup(null);
-    setActiveTab('tarefas');
+    setActiveTab('menu');
   };
 
   const checkCollaboratorSalesPopup = useCallback(
@@ -323,17 +326,21 @@ export default function App() {
     }
   };
 
-  const handleTabChange = (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'ferias_chf' | 'admin') => {
+  const handleTabChange = (tab: AppView) => {
+    if (tab === 'menu') {
+      setActiveTab('menu');
+      return;
+    }
     // Gestor de Stocks & PDE só tem acesso a stocks e pde
     if (currentUser?.role === 'GESTOR_STOCKS_PDE') {
       if (tab !== 'stocks' && tab !== 'pde') {
         return;
       }
     } else if (tab === 'admin' && currentUser?.role !== 'ADMIN') {
-      // Apenas Administrador principal pode aceder à aba de administração
+      // Apenas Administrador principal pode aceder à secção de administração
       return;
     } else if (tab === 'ferias_chf' && currentUser?.role !== 'ADMIN_2') {
-      // Apenas Administrador 2 pode aceder à aba FÉRIAS CHF
+      // Apenas Administrador 2 pode aceder à secção Férias CHF
       return;
     } else if (
       tab === 'relatorio' &&
@@ -348,20 +355,21 @@ export default function App() {
 
   // Redirecionamento automático de segurança por papel de utilizador
   useEffect(() => {
+    if (activeTab === 'menu') return;
     if (currentUser?.role === 'GESTOR_STOCKS_PDE') {
       if (activeTab !== 'stocks' && activeTab !== 'pde') {
-        setActiveTab('stocks');
+        setActiveTab('menu');
       }
     } else if (activeTab === 'admin' && currentUser?.role !== 'ADMIN') {
-      setActiveTab('tarefas');
+      setActiveTab('menu');
     } else if (activeTab === 'ferias_chf' && currentUser?.role !== 'ADMIN_2') {
-      setActiveTab('tarefas');
+      setActiveTab('menu');
     } else if (
       activeTab === 'relatorio' &&
       currentUser?.role !== 'ADMIN' &&
       currentUser?.role !== 'ADMIN_2'
     ) {
-      setActiveTab('tarefas');
+      setActiveTab('menu');
     }
   }, [currentUser, activeTab]);
 
@@ -377,7 +385,7 @@ export default function App() {
   }
 
   if (!currentUser) {
-    return <AuthModal onSuccess={handleLoginSuccess} theme={theme} onToggleTheme={handleToggleTheme} />;
+    return <AuthModal onSuccess={handleLoginSuccess} />;
   }
 
   return (
@@ -395,45 +403,56 @@ export default function App() {
         onToggleTheme={handleToggleTheme}
       />
 
-      {/* Conteúdo Principal da Aba Ativa */}
-      <main className="flex-1 pb-12 w-full max-w-full overflow-x-hidden">
-        {activeTab === 'tarefas' && (
-          <TasksView currentUser={currentUser} selectedDate={selectedDate} />
+      {/* Conteúdo Principal — Menu ou Secção Selecionada */}
+      <main
+        className={`flex-1 w-full max-w-full overflow-x-hidden ${
+          activeTab === 'menu' ? 'pb-0' : 'pb-12'
+        }`}
+      >
+        {activeTab === 'menu' ? (
+          <MainMenuView
+            currentUser={currentUser}
+            onSelectView={handleTabChange}
+          />
+        ) : (
+          <Suspense fallback={<TabLoadingFallback />}>
+            {activeTab === 'tarefas' && currentUser.role !== 'GESTOR_STOCKS_PDE' && (
+              <TasksView currentUser={currentUser} selectedDate={selectedDate} />
+            )}
+
+            {activeTab === 'stocks' && (
+              <StocksView currentUser={currentUser} selectedDate={selectedDate} />
+            )}
+
+            {activeTab === 'pde' && (
+              <PdeView currentUser={currentUser} selectedDate={selectedDate} />
+            )}
+
+            {activeTab === 'relatorio' && (currentUser.role === 'ADMIN' || currentUser.role === 'ADMIN_2') && (
+              <DailyReportView currentUser={currentUser} selectedDate={selectedDate} />
+            )}
+
+            {activeTab === 'vendas' && currentUser.role !== 'GESTOR_STOCKS_PDE' && (
+              <SalesView currentUser={currentUser} />
+            )}
+
+            {activeTab === 'ferias' && currentUser.role !== 'GESTOR_STOCKS_PDE' && (
+              <VacationsView currentUser={currentUser} />
+            )}
+
+            {activeTab === 'ferias_chf' && currentUser.role === 'ADMIN_2' && (
+              <ChfVacationsView currentUser={currentUser} />
+            )}
+
+            {activeTab === 'admin' && currentUser.role === 'ADMIN' && (
+              <AdminView
+                currentUser={currentUser}
+                selectedDate={selectedDate}
+                onWeekAdded={preferredDate => loadDates(preferredDate, true)}
+              />
+            )}
+          </Suspense>
         )}
-
-        <Suspense fallback={<TabLoadingFallback />}>
-          {activeTab === 'stocks' && (
-            <StocksView currentUser={currentUser} selectedDate={selectedDate} />
-          )}
-
-          {activeTab === 'pde' && (
-            <PdeView currentUser={currentUser} selectedDate={selectedDate} />
-          )}
-
-          {activeTab === 'relatorio' && (currentUser.role === 'ADMIN' || currentUser.role === 'ADMIN_2') && (
-            <DailyReportView currentUser={currentUser} selectedDate={selectedDate} />
-          )}
-
-          {activeTab === 'vendas' && currentUser.role !== 'GESTOR_STOCKS_PDE' && (
-            <SalesView currentUser={currentUser} />
-          )}
-
-          {activeTab === 'ferias' && currentUser.role !== 'GESTOR_STOCKS_PDE' && (
-            <VacationsView currentUser={currentUser} />
-          )}
-
-          {activeTab === 'ferias_chf' && currentUser.role === 'ADMIN_2' && (
-            <ChfVacationsView currentUser={currentUser} />
-          )}
-
-          {activeTab === 'admin' && currentUser.role === 'ADMIN' && (
-            <AdminView
-              currentUser={currentUser}
-              selectedDate={selectedDate}
-              onWeekAdded={preferredDate => loadDates(preferredDate, true)}
-            />
-          )}
-        </Suspense>
       </main>
 
       {/* Pop-up Diário Obrigatório de Vendas (Colaboradores) */}

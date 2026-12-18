@@ -436,9 +436,15 @@ export const ChfVacationsView: React.FC<ChfVacationsViewProps> = ({ currentUser 
       {/* 1. Cabeçalho Principal e Ação PDF */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-line">
         <div className="space-y-1">
-          <h1 className="text-xl sm:text-2xl font-bold text-on-surface tracking-tight">
-            Férias CHF {overview.year} — Frescos de Cascais
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <Briefcase className="w-5 h-5 text-primary shrink-0" />
+            <h1 className="text-xl sm:text-2xl font-bold text-on-surface tracking-tight">
+              Férias CHF {overview.year}
+            </h1>
+            <span className="text-xs text-on-surface-subtle font-medium">
+              · Frescos de Cascais
+            </span>
+          </div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-on-surface-muted">
             <span className="font-mono tabular-nums">
               {overview.members.length} chefias

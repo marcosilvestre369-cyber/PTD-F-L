@@ -3,11 +3,11 @@ import { DailyReportSummary, Collaborator, ReportScope, ReportPeriod } from '../
 import { api } from '../services/api.ts';
 import { formatDatePt, isDateInPast } from '../utils/date.ts';
 import { exportDailyReportPdf, exportSinglePdeA4Pdf } from '../utils/pdfExport.ts';
+import { PtdBoardIcon } from './MainMenuView.tsx';
 import {
   Download,
   ShoppingBasket,
   Apple,
-  ClipboardCheck,
   BarChart3,
   CheckCircle2,
   XCircle,
@@ -147,6 +147,22 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
 
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-5">
+      {/* Cabeçalho da Secção Relatórios */}
+      <div className="pb-4 border-b border-line">
+        <div className="flex items-center gap-2">
+          <BarChart3 className="w-5 h-5 text-primary shrink-0" />
+          <h1 className="text-xl font-bold text-on-surface tracking-tight">
+            Relatórios
+          </h1>
+          <span className="text-xs text-on-surface-subtle font-medium">
+            · Frutas e Legumes
+          </span>
+        </div>
+        <p className="text-xs text-on-surface-muted mt-1">
+          Consulta consolidada e exportação em PDF de Stocks, PDE e Tarefas.
+        </p>
+      </div>
+
       {/* 1. SELEÇÃO DE TIPO DE RELATÓRIO E PERÍODO TEMPORAL */}
       <div className="bg-surface-card/90 backdrop-blur-md rounded-2xl border border-line p-3 sm:p-4 shadow-2xs space-y-3">
         {/* Linha 1: 4 Tipos de Relatório */}
@@ -158,9 +174,9 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
             {(
               [
                 { id: 'TODOS', label: 'Todos (Consolidado)', icon: BarChart3 },
-                { id: 'STOCKS', label: 'Stocks (Excesso/Rotura)', icon: ShoppingBasket },
-                { id: 'PDE', label: 'PDE (Qualidade)', icon: Apple },
-                { id: 'TAREFAS', label: 'Tarefas (Desempenho)', icon: ClipboardCheck },
+                { id: 'STOCKS', label: 'Stocks (Excesso/Reforço)', icon: ShoppingBasket },
+                { id: 'PDE', label: 'PDE', icon: Apple },
+                { id: 'TAREFAS', label: 'Tarefas (Desempenho)', icon: PtdBoardIcon },
               ] as const
             ).map(opt => {
               const Icon = opt.icon;
@@ -308,7 +324,7 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
             >
               <option value="" className="bg-surface-card text-on-surface">Todos</option>
               <option value="EXCESSO" className="bg-surface-card text-on-surface">Excesso de Stock</option>
-              <option value="ROTURA" className="bg-surface-card text-on-surface">Rotura Frequente</option>
+              <option value="ROTURA" className="bg-surface-card text-on-surface">Pedido de Reforço</option>
             </select>
           </div>
 
@@ -362,14 +378,14 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
 
               <div className="bg-surface-card rounded-2xl border border-danger-border p-3 sm:p-4 shadow-2xs space-y-1">
                 <div className="text-[10px] sm:text-[11px] font-bold text-danger-ink uppercase tracking-wider">
-                  Roturas / Revisão
+                  Pedido de Reforço
                 </div>
                 <div className="text-lg sm:text-2xl font-bold text-danger-ink font-mono">
                   {report.metrics.ruptureCount}{' '}
                   <span className="text-xs font-normal text-on-surface-subtle font-sans">reg.</span>
                 </div>
                 <div className="text-[10px] sm:text-[11px] text-danger-ink/80 truncate">
-                  Necessidade de rever parâmetros
+                  Artigos com pedido de reforço
                 </div>
               </div>
 
@@ -578,13 +594,13 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
             <div className="space-y-3 pt-3">
               <div className="flex items-center justify-between pb-1 border-b border-line">
                 <h2 className="text-sm font-bold text-on-surface uppercase tracking-wide">
-                  2. Rotura Frequente e Revisão de Parâmetros ({report.dayRuptureRecords.length})
+                  2. Pedidos de Reforço ({report.dayRuptureRecords.length})
                 </h2>
               </div>
 
               {report.dayRuptureRecords.length === 0 ? (
                 <div className="p-4 bg-surface-container rounded-xl text-xs text-on-surface-muted italic border border-line">
-                  Nenhum registo de rotura frequente para os filtros e período selecionados.
+                  Nenhum pedido de reforço para os filtros e período selecionados.
                 </div>
               ) : (
                 <div className="bg-surface-card rounded-2xl border border-line shadow-xs overflow-hidden">
@@ -611,7 +627,7 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                               {r.articleDescription}
                             </td>
                             <td className="py-2.5 px-3.5 text-danger-ink font-bold whitespace-nowrap">
-                              Revisão Requerida
+                              Pedido de Reforço
                             </td>
                             <td className="py-2.5 px-3.5 text-on-surface-muted italic">
                               {r.observation || 'Sem observações adicionais'}
@@ -682,7 +698,7 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                                   : 'bg-danger-tint text-danger-ink border-danger-border'
                               }`}
                             >
-                              {r.type === 'EXCESSO' ? 'Excesso' : 'Rotura'}
+                              {r.type === 'EXCESSO' ? 'Excesso' : 'Pedido de Reforço'}
                             </span>
                           </td>
                           <td className="py-2.5 px-3.5 font-mono font-medium text-on-surface-muted whitespace-nowrap">
@@ -705,7 +721,7 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
                                 )}
                               </span>
                             ) : (
-                              <span className="text-danger-ink font-bold">Revisão Parâmetros</span>
+                              <span className="text-danger-ink font-bold">Pedido de Reforço</span>
                             )}
                           </td>
                           <td className="py-2.5 px-3.5 font-mono text-on-surface-subtle whitespace-nowrap">

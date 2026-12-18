@@ -2,15 +2,15 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Collaborator, InAppNotification } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import {
+  ArrowLeft,
   Calendar,
   User,
   LogOut,
-  ShieldCheck,
+  Settings,
   Bell,
   X,
   ShoppingBasket,
   Apple,
-  ClipboardCheck,
   BarChart3,
   CheckCheck,
   Sun,
@@ -21,6 +21,7 @@ import {
   Briefcase,
 } from 'lucide-react';
 import brandIconImg from '../assets/images/fresh_produce_brand_icon_1796066674915.jpg';
+import { AppView, PtdBoardIcon } from './MainMenuView.tsx';
 
 interface AvailableDate {
   date: string;
@@ -30,8 +31,8 @@ interface AvailableDate {
 
 interface NavbarProps {
   currentUser: Collaborator;
-  activeTab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'ferias_chf' | 'admin';
-  onTabChange: (tab: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'ferias_chf' | 'admin') => void;
+  activeTab: AppView;
+  onTabChange: (tab: AppView) => void;
   selectedDate: string;
   onDateChange: (date: string) => void;
   availableDates: AvailableDate[];
@@ -235,76 +236,103 @@ export const Navbar: React.FC<NavbarProps> = ({
     return 'Ver Tarefa →';
   };
 
-  const navItems: Array<{
-    id: 'tarefas' | 'stocks' | 'pde' | 'relatorio' | 'vendas' | 'ferias' | 'ferias_chf' | 'admin';
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-    visible: boolean;
-  }> = [
-    { id: 'tarefas', label: 'Tarefas', icon: ClipboardCheck, visible: canViewTasks },
-    { id: 'stocks', label: 'Stocks', icon: ShoppingBasket, visible: true },
-    { id: 'pde', label: 'PDE', icon: Apple, visible: true },
-    { id: 'relatorio', label: 'Relatórios', icon: BarChart3, visible: isAnyAdmin },
-    { id: 'vendas', label: 'Vendas', icon: TrendingUp, visible: !isGestorStocksPde },
-    { id: 'ferias', label: 'Férias', icon: Palmtree, visible: !isGestorStocksPde },
-    { id: 'ferias_chf', label: 'FÉRIAS CHF', icon: Briefcase, visible: isAdmin2 },
-    { id: 'admin', label: 'Administração', icon: ShieldCheck, visible: isAdmin },
-  ];
+  const sectionMeta: Record<
+    Exclude<AppView, 'menu'>,
+    { label: string; icon: React.ComponentType<{ className?: string }>; usesDate: boolean }
+  > = {
+    tarefas: { label: 'Tarefas', icon: PtdBoardIcon, usesDate: true },
+    stocks: { label: 'Stocks', icon: ShoppingBasket, usesDate: true },
+    pde: { label: 'PDE', icon: Apple, usesDate: true },
+    relatorio: { label: 'Relatórios', icon: BarChart3, usesDate: true },
+    vendas: { label: 'Vendas', icon: TrendingUp, usesDate: false },
+    ferias: { label: 'Férias', icon: Palmtree, usesDate: false },
+    ferias_chf: { label: 'Férias CHF', icon: Briefcase, usesDate: false },
+    admin: { label: 'Definições', icon: Settings, usesDate: true },
+  };
 
-  const visibleNavItems = navItems.filter(item => item.visible);
+  const isMenuView = activeTab === 'menu';
+  const activeSection = !isMenuView ? sectionMeta[activeTab] : null;
+  const ActiveSectionIcon = activeSection?.icon;
+  const showDateSelector = Boolean(activeSection?.usesDate);
 
   return (
     <>
       <header className="sticky top-0 z-30 bg-surface-card/95 backdrop-blur-md border-b border-line max-w-full overflow-hidden">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between gap-2 sm:gap-4 h-14">
-            {/* Marca — Secção Frutas e Legumes */}
-            <div className="flex items-center gap-2.5 shrink-0">
-              <div className="w-9 h-9 rounded-xl bg-surface-container border border-line flex items-center justify-center overflow-hidden shrink-0">
-                {!brandImgError ? (
-                  <img
-                    src={brandIconImg}
-                    alt="Frutas e Legumes"
-                    referrerPolicy="no-referrer"
-                    onError={() => setBrandImgError(true)}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <Sprout className="w-5 h-5 text-primary" />
+            {/* Esquerda: Marca no Menu Principal OU Botão Voltar ao Menu + Secção Ativa */}
+            {isMenuView ? (
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-surface-container border border-line flex items-center justify-center overflow-hidden shrink-0">
+                  {!brandImgError ? (
+                    <img
+                      src={brandIconImg}
+                      alt="Frutas e Legumes"
+                      referrerPolicy="no-referrer"
+                      onError={() => setBrandImgError(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Sprout className="w-5 h-5 text-primary" />
+                  )}
+                </div>
+                <span className="text-sm sm:text-base font-bold text-on-surface tracking-tight whitespace-nowrap truncate">
+                  Frutas e Legumes
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => onTabChange('menu')}
+                  title="Voltar ao Menu Principal"
+                  aria-label="Voltar ao Menu Principal"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 rounded-lg bg-surface-container hover:bg-surface-hover border border-line text-on-surface text-xs sm:text-sm font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <ArrowLeft className="w-4 h-4 text-primary shrink-0" />
+                  <span>Menu</span>
+                </button>
+                {activeSection && (
+                  <div className="flex items-center gap-1.5 min-w-0 pl-1 border-l border-line">
+                    {ActiveSectionIcon && (
+                      <ActiveSectionIcon className="hidden sm:block w-4 h-4 text-primary shrink-0 ml-1" />
+                    )}
+                    <span className="text-xs sm:text-sm font-bold text-on-surface tracking-tight truncate pl-1 sm:pl-0">
+                      {activeSection.label}
+                    </span>
+                  </div>
                 )}
               </div>
-              <span className="text-sm sm:text-base font-bold text-on-surface tracking-tight whitespace-nowrap shrink-0">
-                <span className="inline sm:hidden">F&amp;L</span>
-                <span className="hidden sm:inline">Frutas e Legumes</span>
-              </span>
-            </div>
+            )}
 
-            {/* Zona de Ações: Data, Perfil, Tema, Notificações, Sair */}
+            {/* Zona de Ações: Data (quando aplicável), Perfil, Tema, Notificações, Sair */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {/* Seletor de Data */}
-              <div className="flex items-center gap-1.5 bg-surface-container border border-line rounded-lg px-2 py-1.5 text-xs text-on-surface focus-within:ring-2 focus-within:ring-primary/40 transition-colors max-w-[118px] sm:max-w-none">
-                <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
-                <select
-                  value={selectedDate}
-                  onChange={e => onDateChange(e.target.value)}
-                  className="bg-transparent border-none text-on-surface text-[11px] sm:text-xs font-semibold focus:outline-none cursor-pointer pr-0.5 truncate max-w-[82px] sm:max-w-none font-mono tabular-nums"
-                  title="Apenas dias das tarefas da semana adicionada"
-                >
-                  {Object.keys(weeksMap).length > 0 ? (
-                    Object.entries(weeksMap).map(([weekTitle, items]) => (
-                      <optgroup key={weekTitle} label={weekTitle} className="font-semibold bg-surface-card text-on-surface">
-                        {items.map(item => (
-                          <option key={item.date} value={item.date} className="font-medium bg-surface-card text-on-surface">
-                            {formatShortDate(item.label, item.date)}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))
-                  ) : (
-                    <option value={selectedDate} className="bg-surface-card text-on-surface">{selectedDate}</option>
-                  )}
-                </select>
-              </div>
+              {/* Seletor de Data (visível nas secções diárias) */}
+              {showDateSelector && (
+                <div className="flex items-center gap-1.5 bg-surface-container border border-line rounded-lg px-2 py-1.5 text-xs text-on-surface focus-within:ring-2 focus-within:ring-primary/40 transition-colors max-w-[116px] sm:max-w-none">
+                  <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
+                  <select
+                    value={selectedDate}
+                    onChange={e => onDateChange(e.target.value)}
+                    className="bg-transparent border-none text-on-surface text-[11px] sm:text-xs font-semibold focus:outline-none cursor-pointer pr-0.5 truncate max-w-[80px] sm:max-w-none font-mono tabular-nums"
+                    title="Apenas dias das tarefas da semana adicionada"
+                  >
+                    {Object.keys(weeksMap).length > 0 ? (
+                      Object.entries(weeksMap).map(([weekTitle, items]) => (
+                        <optgroup key={weekTitle} label={weekTitle} className="font-semibold bg-surface-card text-on-surface">
+                          {items.map(item => (
+                            <option key={item.date} value={item.date} className="font-medium bg-surface-card text-on-surface">
+                              {formatShortDate(item.label, item.date)}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))
+                    ) : (
+                      <option value={selectedDate} className="bg-surface-card text-on-surface">{selectedDate}</option>
+                    )}
+                  </select>
+                </div>
+              )}
 
               {/* Perfil Ativo */}
               <div className="hidden lg:flex items-center gap-2 pl-2.5 ml-0.5 border-l border-line text-xs">
@@ -322,20 +350,22 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
               </div>
 
-              {/* Alternar Modo Claro / Escuro */}
-              <button
-                type="button"
-                onClick={onToggleTheme}
-                title={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
-                aria-label={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
-                className="p-2 rounded-lg transition-colors cursor-pointer border border-line bg-surface-card text-on-surface-muted hover:text-on-surface hover:bg-surface-container flex items-center justify-center shrink-0"
-              >
-                {theme === 'dark' ? (
-                  <Sun className="w-4 h-4 text-primary" />
-                ) : (
-                  <Moon className="w-4 h-4" />
-                )}
-              </button>
+              {/* Alternar Modo Claro / Escuro (apenas na barra superior do menu principal) */}
+              {isMenuView && (
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  title={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
+                  aria-label={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
+                  className="p-2 rounded-lg transition-colors cursor-pointer border border-line bg-surface-card text-on-surface-muted hover:text-on-surface hover:bg-surface-container flex items-center justify-center shrink-0"
+                >
+                  {theme === 'dark' ? (
+                    <Sun className="w-4 h-4 text-primary" />
+                  ) : (
+                    <Moon className="w-4 h-4" />
+                  )}
+                </button>
+              )}
 
               {/* Notificações */}
               <button
@@ -350,6 +380,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     ? `${unreadCount} nova(s) tarefa(s) atribuída(s) - clique para abrir`
                     : 'Notificações de tarefas'
                 }
+                aria-label="Notificações"
                 className={`relative p-2 rounded-lg transition-colors cursor-pointer border flex items-center justify-center shrink-0 ${
                   isNotifOpen
                     ? 'bg-surface-container border-primary text-primary'
@@ -364,44 +395,21 @@ export const Navbar: React.FC<NavbarProps> = ({
                 )}
               </button>
 
-              {/* Sair */}
-              <button
-                type="button"
-                onClick={onLogout}
-                title="Terminar sessão"
-                className="flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-on-surface-muted hover:text-danger-ink hover:bg-danger-tint border border-line hover:border-danger-border rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">Sair</span>
-              </button>
+              {/* Sair (apenas na barra superior do menu principal) */}
+              {isMenuView && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  title="Terminar sessão"
+                  aria-label="Terminar sessão"
+                  className="flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-on-surface-muted hover:text-danger-ink hover:bg-danger-tint border border-line hover:border-danger-border rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Sair</span>
+                </button>
+              )}
             </div>
           </div>
-
-          {/* Navegação Principal — Barra dedicada sem sobreposição em PC, Tablet e Telemóvel */}
-          <nav
-            className="flex items-center justify-start py-2 border-t border-line-subtle overflow-x-auto text-xs sm:text-sm gap-1.5"
-            aria-label="Navegação principal"
-          >
-            {visibleNavItems.map(item => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onTabChange(item.id)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    isActive
-                      ? 'bg-primary text-on-primary'
-                      : 'text-on-surface-muted hover:text-on-surface hover:bg-surface-container'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
         </div>
       </header>
 
@@ -477,7 +485,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                         ) : isPde ? (
                           <Apple className="w-4 h-4" />
                         ) : (
-                          <ClipboardCheck className="w-4 h-4" />
+                          <PtdBoardIcon className="w-4 h-4" />
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
