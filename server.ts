@@ -529,6 +529,17 @@ app.post('/api/tasks/additional', authenticateToken, requireRole(['ADMIN', 'ADMI
   return res.status(201).json(result.task);
 }, { label: 'tasks:create-additional' }));
 
+app.post('/api/tasks/sync-gestor-data-r', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited(async (req, res) => {
+  const requestedDate =
+    typeof req.body?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.date)
+      ? req.body.date
+      : getLisbonDateTimeParts().dateStr;
+  const result = await storage.recoverGestorDataREventsForDate(requestedDate, {
+    allowHistoricalRecovery: true,
+  });
+  return res.json(result);
+}, { label: 'tasks:sync-gestor-data-r' }));
+
 app.patch('/api/tasks/:id/status', authenticateToken, limited(async (req, res) => {
   const { status, observation } = req.body;
   if (!['POR_ASSINALAR', 'FEITA', 'NAO_FEITA'].includes(status)) {

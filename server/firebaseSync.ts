@@ -1066,25 +1066,40 @@ function isPermissionDeniedError(err: unknown): boolean {
   );
 }
 
-function buildTodayQueryBounds(todayStr: string): {
+function buildTodayQueryBounds(targetDateStr: string): {
   isoDate: string;
   ptDate: string;
+  ptDashDate: string;
   startWindowIso: string;
+  endWindowIso: string;
+  startWindowMs: number;
+  endWindowMs: number;
   startWindowTimestamp: Timestamp;
+  endWindowTimestamp: Timestamp;
 } {
-  const [y, m, d] = todayStr.split('-');
-  const ptDate = y && m && d ? `${d}/${m}/${y}` : todayStr;
-  // Recuar 2 horas face a 00:00 UTC para cobrir fuso horário Europe/Lisbon (UTC+0/+1) sem falhas
-  const midnightMs = Date.parse(`${todayStr}T00:00:00.000Z`);
+  const [y, m, d] = targetDateStr.split('-');
+  const ptDate = y && m && d ? `${d}/${m}/${y}` : targetDateStr;
+  const ptDashDate = y && m && d ? `${d}-${m}-${y}` : targetDateStr;
+  // Recuar 2 horas face a 00:00 UTC e avançar 26 horas (até 02:00 do dia seguinte) para cobrir Europe/Lisbon
+  const midnightMs = Date.parse(`${targetDateStr}T00:00:00.000Z`);
   const safeStartMs = Number.isFinite(midnightMs)
     ? midnightMs - 2 * 60 * 60 * 1000
     : Date.now() - 26 * 60 * 60 * 1000;
+  const safeEndMs = Number.isFinite(midnightMs)
+    ? midnightMs + 26 * 60 * 60 * 1000
+    : Date.now() + 2 * 60 * 60 * 1000;
   const startDate = new Date(safeStartMs);
+  const endDate = new Date(safeEndMs);
   return {
-    isoDate: todayStr,
+    isoDate: targetDateStr,
     ptDate,
+    ptDashDate,
     startWindowIso: startDate.toISOString(),
+    endWindowIso: endDate.toISOString(),
+    startWindowMs: safeStartMs,
+    endWindowMs: safeEndMs,
     startWindowTimestamp: Timestamp.fromDate(startDate),
+    endWindowTimestamp: Timestamp.fromDate(endDate),
   };
 }
 
@@ -1226,15 +1241,21 @@ async function queryPendingEventsFromFirestoreInstance(
 export function subscribePendingGestorDataREvents(
   onEvents: (docs: FirestoreGestorDataREventDoc[]) => void,
   onError?: (source: GestorDataREventSource, collectionName: string, err: unknown) => void,
-  todayStr?: string
+  activeDates?: string | string[]
 ): () => void {
   const unsubscribers: Unsubscribe[] = [];
+  const dateList = Array.from(
+    new Set(
+      (Array.isArray(activeDates) ? activeDates : activeDates ? [activeDates] : []).filter(Boolean)
+    )
+  );
 
   const attachListener = (
     firestore: Firestore,
     source: GestorDataREventSource,
     collectionName: string,
-    queryMode: 'statistics_doctype' | 'processed_false' | 'date_today'
+    queryMode: 'statistics_doctype' | 'processed_false' | 'date_exact',
+    exactDate?: string
   ) => {
     const denyKey = `${source}:${collectionName}`;
     const deniedUntil = deniedCollectionsUntil.get(denyKey) || 0;
@@ -1247,10 +1268,10 @@ export function subscribePendingGestorDataREvents(
             where('docType', '==', 'GESTOR_DATA_R_EVENT'),
             limit(250)
           )
-        : queryMode === 'date_today' && todayStr
+        : queryMode === 'date_exact' && exactDate
         ? query(
             collection(firestore, collectionName),
-            where('date', '==', todayStr),
+            where('date', '==', exactDate),
             limit(200)
           )
         : query(
@@ -1300,22 +1321,27 @@ export function subscribePendingGestorDataREvents(
     unsubscribers.push(unsub);
   };
 
+  const attachEventCollectionListeners = (
+    firestore: Firestore,
+    source: GestorDataREventSource,
+    collectionName: string
+  ) => {
+    attachListener(firestore, source, collectionName, 'processed_false');
+    for (const dStr of dateList) {
+      attachListener(firestore, source, collectionName, 'date_exact', dStr);
+    }
+  };
+
   const primaryFirestore = initFirebase();
   if (primaryFirestore) {
-    attachListener(primaryFirestore, 'primary', 'gestor_data_r_events', 'processed_false');
-    if (todayStr) {
-      attachListener(primaryFirestore, 'primary', 'gestor_data_r_events', 'date_today');
-    }
+    attachEventCollectionListeners(primaryFirestore, 'primary', 'gestor_data_r_events');
     attachListener(primaryFirestore, 'primary', 'statistics', 'statistics_doctype');
   }
 
   const externalFirestore = initExternalGestorDataRFirebase();
   if (externalFirestore) {
     const customCollection = cleanEnvValue(process.env.GESTOR_DATA_R_FIREBASE_COLLECTION);
-    attachListener(externalFirestore, 'external', 'gestor_data_r_events', 'processed_false');
-    if (todayStr) {
-      attachListener(externalFirestore, 'external', 'gestor_data_r_events', 'date_today');
-    }
+    attachEventCollectionListeners(externalFirestore, 'external', 'gestor_data_r_events');
     attachListener(externalFirestore, 'external', 'statistics', 'statistics_doctype');
     if (
       customCollection &&
@@ -1323,10 +1349,7 @@ export function subscribePendingGestorDataREvents(
       customCollection !== 'gestor_data_r_events' &&
       /^[A-Za-z0-9_-]{1,80}$/.test(customCollection)
     ) {
-      attachListener(externalFirestore, 'external', customCollection, 'processed_false');
-      if (todayStr) {
-        attachListener(externalFirestore, 'external', customCollection, 'date_today');
-      }
+      attachEventCollectionListeners(externalFirestore, 'external', customCollection);
     }
   }
 
@@ -1490,7 +1513,12 @@ async function queryTodayAllEventsFromFirestoreInstance(
     }
     count += await runQuery(
       collectionName,
-      query(collection(firestore, collectionName), where('createdAt', '>=', bounds.startWindowIso), limit(250)),
+      query(
+        collection(firestore, collectionName),
+        where('createdAt', '>=', bounds.startWindowIso),
+        where('createdAt', '<=', bounds.endWindowIso),
+        limit(250)
+      ),
       'createdAt_iso'
     );
     count += await runQuery(
@@ -1498,16 +1526,27 @@ async function queryTodayAllEventsFromFirestoreInstance(
       query(
         collection(firestore, collectionName),
         where('createdAt', '>=', bounds.startWindowTimestamp),
+        where('createdAt', '<=', bounds.endWindowTimestamp),
         limit(250)
       ),
       'createdAt_ts'
     );
     count += await runQuery(
       collectionName,
-      query(collection(firestore, collectionName), where('processedAt', '>=', bounds.startWindowIso), limit(250)),
+      query(
+        collection(firestore, collectionName),
+        where('processedAt', '>=', bounds.startWindowIso),
+        where('processedAt', '<=', bounds.endWindowIso),
+        limit(250)
+      ),
       'processedAt_iso'
     );
     if (count === 0) {
+      await runQuery(
+        collectionName,
+        query(collection(firestore, collectionName), where('date', '==', bounds.ptDashDate), limit(250)),
+        'date_pt_dash'
+      );
       await runQuery(
         collectionName,
         query(collection(firestore, collectionName), where('data', '==', bounds.isoDate), limit(250)),
@@ -1515,7 +1554,12 @@ async function queryTodayAllEventsFromFirestoreInstance(
       );
       await runQuery(
         collectionName,
-        query(collection(firestore, collectionName), where('timestamp', '>=', bounds.startWindowIso), limit(250)),
+        query(
+          collection(firestore, collectionName),
+          where('timestamp', '>=', bounds.startWindowIso),
+          where('timestamp', '<=', bounds.endWindowIso),
+          limit(250)
+        ),
         'timestamp_iso'
       );
       await runQuery(
@@ -1523,9 +1567,20 @@ async function queryTodayAllEventsFromFirestoreInstance(
         query(
           collection(firestore, collectionName),
           where('timestamp', '>=', bounds.startWindowTimestamp),
+          where('timestamp', '<=', bounds.endWindowTimestamp),
           limit(250)
         ),
         'timestamp_ts'
+      );
+      await runQuery(
+        collectionName,
+        query(
+          collection(firestore, collectionName),
+          where('timestamp', '>=', bounds.startWindowMs),
+          where('timestamp', '<=', bounds.endWindowMs),
+          limit(250)
+        ),
+        'timestamp_ms'
       );
     }
   };
@@ -1533,7 +1588,7 @@ async function queryTodayAllEventsFromFirestoreInstance(
   // 1) Coleção dedicada 'gestor_data_r_events' (inclui pendentes, processados, ignorados ou sem campo processed)
   await scanEventCollectionForToday('gestor_data_r_events');
 
-  // 2) Coleção 'statistics' (apenas documentos com docType GESTOR_DATA_R_EVENT ou processedAt de hoje — 0 leituras de IP/férias/vendas)
+  // 2) Coleção 'statistics' (apenas documentos com docType GESTOR_DATA_R_EVENT ou processedAt/createdAt na janela do dia — 0 leituras de IP/férias/vendas)
   await runQuery(
     'statistics',
     query(collection(firestore, 'statistics'), where('docType', '==', 'GESTOR_DATA_R_EVENT'), limit(250)),
@@ -1541,8 +1596,23 @@ async function queryTodayAllEventsFromFirestoreInstance(
   );
   await runQuery(
     'statistics',
-    query(collection(firestore, 'statistics'), where('processedAt', '>=', bounds.startWindowIso), limit(250)),
-    'statistics_processed_today'
+    query(
+      collection(firestore, 'statistics'),
+      where('processedAt', '>=', bounds.startWindowIso),
+      where('processedAt', '<=', bounds.endWindowIso),
+      limit(250)
+    ),
+    'statistics_processed_day'
+  );
+  await runQuery(
+    'statistics',
+    query(
+      collection(firestore, 'statistics'),
+      where('createdAt', '>=', bounds.startWindowIso),
+      where('createdAt', '<=', bounds.endWindowIso),
+      limit(250)
+    ),
+    'statistics_created_day'
   );
 
   // 3) Coleção personalizada opcional (GESTOR_DATA_R_FIREBASE_COLLECTION)
