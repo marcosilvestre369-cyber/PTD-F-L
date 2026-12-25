@@ -202,7 +202,8 @@ export const PREVIOUS_YEAR_VACATION_CARRYOVER_2027: ReadonlyArray<DefaultCarryOv
 
 export function getCarryOverVacationPeriodsForCollaborator(
   colab: Pick<Collaborator, 'mecanographicNumber' | 'name'>,
-  restCycleWeek1Index: number
+  restCycleWeek1Index: number,
+  restDayOverrides?: Record<string, string[]>
 ): VacationCarryOverPeriod[] {
   const num = String(colab.mecanographicNumber || '').trim();
   const normName = normalizeNameBasic(colab.name);
@@ -213,7 +214,7 @@ export function getCarryOverVacationPeriodsForCollaborator(
 
   return matched.map(cfg => {
     const vacationDates = enumerateDateSpan(cfg.startDate, cfg.endDate).filter(
-      d => !isHoliday2027(d) && !isRestDayForCollaborator(d, restCycleWeek1Index)
+      d => !isHoliday2027(d) && !isRestDayForCollaborator(d, restCycleWeek1Index, restDayOverrides)
     );
     return {
       id: cfg.id,
@@ -339,7 +340,10 @@ export function getRestCycleIndexForDate(dateStr: string, week1CycleIndex: numbe
   return (((safeBase + weekOffset) % 6) + 6) % 6;
 }
 
-export function isRestDayForCollaborator(dateStr: string, week1CycleIndex: number): boolean {
+export function isOriginalRestDayForCollaborator(
+  dateStr: string,
+  week1CycleIndex: number
+): boolean {
   // As folgas do ciclo de 2027 só entram em vigor a partir de 04/01/2027
   if (dateStr < REST_CYCLE_ANCHOR_MONDAY) {
     return false;
@@ -348,6 +352,25 @@ export function isRestDayForCollaborator(dateStr: string, week1CycleIndex: numbe
   const isoDay = getIsoWeekday(dateStr);
   const pair = REST_CYCLE_SEQUENCE[cycleIdx].isoWeekdays;
   return isoDay === pair[0] || isoDay === pair[1];
+}
+
+export function isRestDayForCollaborator(
+  dateStr: string,
+  week1CycleIndex: number,
+  restDayOverrides?: Record<string, string[]>
+): boolean {
+  // As folgas do ciclo de 2027 só entram em vigor a partir de 04/01/2027
+  if (dateStr < REST_CYCLE_ANCHOR_MONDAY) {
+    return false;
+  }
+  if (restDayOverrides) {
+    const weekMonday = getMondayOfIsoWeek(dateStr);
+    const customWeek = restDayOverrides[weekMonday];
+    if (Array.isArray(customWeek)) {
+      return customWeek.includes(dateStr);
+    }
+  }
+  return isOriginalRestDayForCollaborator(dateStr, week1CycleIndex);
 }
 
 export function isHoliday2027(dateStr: string): boolean {
@@ -362,17 +385,33 @@ export function isSummerDate(dateStr: string): boolean {
   return dateStr >= SUMMER_START_DATE && dateStr <= SUMMER_END_DATE;
 }
 
-export function computeAllRestDaysForYear(year: number, week1CycleIndex: number): string[] {
+export function computeAllRestDaysForYear(
+  year: number,
+  week1CycleIndex: number,
+  restDayOverrides?: Record<string, string[]>
+): string[] {
   const result: string[] = [];
   let cursor = year === VACATION_YEAR ? REST_CYCLE_ANCHOR_MONDAY : `${year}-01-01`;
   const end = `${year}-12-31`;
   while (cursor <= end) {
-    if (isRestDayForCollaborator(cursor, week1CycleIndex)) {
+    if (isRestDayForCollaborator(cursor, week1CycleIndex, restDayOverrides)) {
       result.push(cursor);
     }
     cursor = addDaysIso(cursor, 1);
   }
   return result;
+}
+
+export function computeMovedRestDaysForYear(
+  year: number,
+  week1CycleIndex: number,
+  restDayOverrides?: Record<string, string[]>
+): string[] {
+  if (!restDayOverrides || Object.keys(restDayOverrides).length === 0) {
+    return [];
+  }
+  const activeRestDays = computeAllRestDaysForYear(year, week1CycleIndex, restDayOverrides);
+  return activeRestDays.filter(d => !isOriginalRestDayForCollaborator(d, week1CycleIndex));
 }
 
 const MONTH_ABBR_PT = [
@@ -467,6 +506,7 @@ export function computeVacationDatesFromStart(params: {
   startDate: string;
   requestedDays: number;
   week1CycleIndex: number;
+  restDayOverrides?: Record<string, string[]>;
   maxAllowedDate: string;
 }): {
   valid: boolean;
@@ -478,7 +518,7 @@ export function computeVacationDatesFromStart(params: {
   skippedHolidays?: VacationHoliday[];
   touchesSummer?: boolean;
 } {
-  const { startDate, requestedDays, week1CycleIndex, maxAllowedDate } = params;
+  const { startDate, requestedDays, week1CycleIndex, restDayOverrides, maxAllowedDate } = params;
 
   if (!isIsoDateValid(startDate)) {
     return { valid: false, error: 'Data de início inválida.' };
@@ -518,7 +558,7 @@ export function computeVacationDatesFromStart(params: {
     }
 
     const holidayName = PORTUGAL_HOLIDAYS_2027_MAP.get(cursor);
-    const isRest = isRestDayForCollaborator(cursor, week1CycleIndex);
+    const isRest = isRestDayForCollaborator(cursor, week1CycleIndex, restDayOverrides);
 
     if (holidayName) {
       if (vacationDates.length > 0) {
@@ -646,6 +686,7 @@ export function validateVacationBooking(params: {
     contractType: ContractType;
     shift: VacationShift;
     restCycleWeek1Index: number;
+    restDayOverrides?: Record<string, string[]>;
     entitledDays: number;
   };
   phase: VacationPhaseNumber;
@@ -861,6 +902,7 @@ export function validateVacationBooking(params: {
     startDate: effectiveStartDate,
     requestedDays,
     week1CycleIndex: collaborator.restCycleWeek1Index,
+    restDayOverrides: collaborator.restDayOverrides,
     maxAllowedDate,
   });
 
@@ -963,7 +1005,8 @@ export interface CollaboratorVacationBlock {
  */
 export function groupCollaboratorVacationDatesIntoBlocks(
   vacationDates: string[],
-  week1CycleIndex: number
+  week1CycleIndex: number,
+  restDayOverrides?: Record<string, string[]>
 ): CollaboratorVacationBlock[] {
   const uniqueSorted = Array.from(new Set(vacationDates))
     .filter(d => isIsoDateValid(d))
@@ -980,7 +1023,10 @@ export function groupCollaboratorVacationDatesIntoBlocks(
     let allBridged = true;
     let cursor = addDaysIso(prev, 1);
     while (cursor < next) {
-      if (!isRestDayForCollaborator(cursor, week1CycleIndex) && !isHoliday2027(cursor)) {
+      if (
+        !isRestDayForCollaborator(cursor, week1CycleIndex, restDayOverrides) &&
+        !isHoliday2027(cursor)
+      ) {
         allBridged = false;
         break;
       }
@@ -1031,6 +1077,7 @@ export interface ValidateCollaboratorToggleDayInput {
     contractType: ContractType;
     shift: VacationShift;
     restCycleWeek1Index: number;
+    restDayOverrides?: Record<string, string[]>;
     entitledDays: number;
   };
   date: string;
@@ -1088,7 +1135,8 @@ export function validateCollaboratorToggleDay(
     const nextDates = Array.from(currentDatesSet).sort();
     const blocks = groupCollaboratorVacationDatesIntoBlocks(
       nextDates,
-      collaborator.restCycleWeek1Index
+      collaborator.restCycleWeek1Index,
+      collaborator.restDayOverrides
     );
 
     return {
@@ -1102,7 +1150,8 @@ export function validateCollaboratorToggleDay(
   // Caso 2: adicionar dia de férias (apenas 3 regras: sem feriado, sem folga, respeitar limite de dias)
   const carryOverPeriods = getCarryOverVacationPeriodsForCollaborator(
     collaborator,
-    collaborator.restCycleWeek1Index
+    collaborator.restCycleWeek1Index,
+    collaborator.restDayOverrides
   );
   if (carryOverPeriods.some(p => p.vacationDates.includes(date))) {
     return {
@@ -1119,7 +1168,7 @@ export function validateCollaboratorToggleDay(
     };
   }
 
-  if (isRestDayForCollaborator(date, collaborator.restCycleWeek1Index)) {
+  if (isRestDayForCollaborator(date, collaborator.restCycleWeek1Index, collaborator.restDayOverrides)) {
     return {
       valid: false,
       error: `${formatDatePtShort(date)} é dia de folga de ${collaborator.name} e não pode ser marcado como férias.`,
@@ -1136,7 +1185,8 @@ export function validateCollaboratorToggleDay(
   const nextDates = Array.from(new Set([...currentDatesSet, date])).sort();
   const blocks = groupCollaboratorVacationDatesIntoBlocks(
     nextDates,
-    collaborator.restCycleWeek1Index
+    collaborator.restCycleWeek1Index,
+    collaborator.restDayOverrides
   );
 
   return {
@@ -1144,6 +1194,153 @@ export function validateCollaboratorToggleDay(
     action: 'ADD',
     nextDates,
     blocks,
+  };
+}
+
+export interface ValidateMoveRestDayInput {
+  collaborator: {
+    id: string;
+    mecanographicNumber: string;
+    name: string;
+    contractType: ContractType;
+    restCycleWeek1Index: number;
+    restDayOverrides?: Record<string, string[]>;
+  };
+  fromDate: string;
+  toDate: string;
+  existingPeriodsAll: VacationPeriod[];
+}
+
+export interface ValidateMoveRestDayResult {
+  valid: boolean;
+  error?: string;
+  weekMonday?: string;
+  nextOverrides?: Record<string, string[]>;
+  isNowMoved?: boolean;
+}
+
+/**
+ * Valida e calcula a alteração de uma folga para outro dia da mesma semana ISO (Segunda a Domingo).
+ * Se as folgas da semana voltarem a coincidir exatamente com as originais, limpa automaticamente o override dessa semana.
+ */
+export function validateAndComputeMoveRestDay(
+  input: ValidateMoveRestDayInput
+): ValidateMoveRestDayResult {
+  const { collaborator, fromDate, toDate, existingPeriodsAll } = input;
+
+  if (collaborator.contractType !== 'EFETIVO') {
+    return {
+      valid: false,
+      error: 'Apenas colaboradores efetivos têm ciclo de folgas no mapa de 2027.',
+    };
+  }
+
+  if (
+    !isIsoDateValid(fromDate) ||
+    !isIsoDateValid(toDate) ||
+    !fromDate.startsWith(`${VACATION_YEAR}-`) ||
+    !toDate.startsWith(`${VACATION_YEAR}-`)
+  ) {
+    return { valid: false, error: `Datas inválidas para o mapa de ${VACATION_YEAR}.` };
+  }
+
+  if (fromDate < REST_CYCLE_ANCHOR_MONDAY || toDate < REST_CYCLE_ANCHOR_MONDAY) {
+    return {
+      valid: false,
+      error: `O ciclo de folgas de ${VACATION_YEAR} só entra em vigor a partir de ${formatDatePtShort(REST_CYCLE_ANCHOR_MONDAY)}.`,
+    };
+  }
+
+  if (fromDate === toDate) {
+    return { valid: false, error: 'Selecione um dia diferente para mover a folga.' };
+  }
+
+  const fromWeekMonday = getMondayOfIsoWeek(fromDate);
+  const toWeekMonday = getMondayOfIsoWeek(toDate);
+  if (fromWeekMonday !== toWeekMonday) {
+    return {
+      valid: false,
+      error: 'Só é possível mover a folga para outro dia da mesma semana (Segunda a Domingo).',
+    };
+  }
+
+  const currentOverrides = collaborator.restDayOverrides || {};
+  if (!isRestDayForCollaborator(fromDate, collaborator.restCycleWeek1Index, currentOverrides)) {
+    return {
+      valid: false,
+      error: `${formatDatePtShort(fromDate)} não é um dia de folga de ${collaborator.name}.`,
+    };
+  }
+
+  if (isRestDayForCollaborator(toDate, collaborator.restCycleWeek1Index, currentOverrides)) {
+    return {
+      valid: false,
+      error: `${formatDatePtShort(toDate)} já é dia de folga de ${collaborator.name}.`,
+    };
+  }
+
+  const holidayName = PORTUGAL_HOLIDAYS_2027_MAP.get(toDate);
+  if (holidayName) {
+    return {
+      valid: false,
+      error: `Não é possível mover a folga para ${formatDatePtShort(toDate)} (Feriado Oficial: ${holidayName}).`,
+    };
+  }
+
+  const ownPeriods = existingPeriodsAll.filter(
+    p => p.year === VACATION_YEAR && p.mecanographicNumber === collaborator.mecanographicNumber
+  );
+  if (ownPeriods.some(p => (p.vacationDates || []).includes(toDate))) {
+    return {
+      valid: false,
+      error: `Não é possível mover a folga para ${formatDatePtShort(toDate)} porque esse dia está marcado como férias de ${collaborator.name}.`,
+    };
+  }
+
+  const carryOverPeriods = getCarryOverVacationPeriodsForCollaborator(
+    collaborator,
+    collaborator.restCycleWeek1Index,
+    currentOverrides
+  );
+  if (carryOverPeriods.some(p => p.vacationDates.includes(toDate))) {
+    return {
+      valid: false,
+      error: `Não é possível mover a folga para ${formatDatePtShort(toDate)} porque esse dia está marcado como férias do ano anterior.`,
+    };
+  }
+
+  const weekDates = enumerateDateSpan(fromWeekMonday, addDaysIso(fromWeekMonday, 6)).filter(
+    d => d >= REST_CYCLE_ANCHOR_MONDAY && d.startsWith(`${VACATION_YEAR}-`)
+  );
+  const originalWeekRestDays = weekDates
+    .filter(d => isOriginalRestDayForCollaborator(d, collaborator.restCycleWeek1Index))
+    .sort();
+  const currentWeekRestDays = Array.isArray(currentOverrides[fromWeekMonday])
+    ? [...currentOverrides[fromWeekMonday]].sort()
+    : [...originalWeekRestDays];
+
+  const nextWeekRestDays = Array.from(
+    new Set(currentWeekRestDays.filter(d => d !== fromDate).concat(toDate))
+  ).sort();
+
+  const nextOverrides: Record<string, string[]> = { ...currentOverrides };
+  const matchesOriginal =
+    nextWeekRestDays.length === originalWeekRestDays.length &&
+    nextWeekRestDays.every((d, i) => d === originalWeekRestDays[i]);
+
+  if (matchesOriginal) {
+    delete nextOverrides[fromWeekMonday];
+  } else {
+    nextOverrides[fromWeekMonday] = nextWeekRestDays;
+  }
+
+  const isNowMoved = !originalWeekRestDays.includes(toDate);
+
+  return {
+    valid: true,
+    weekMonday: fromWeekMonday,
+    nextOverrides,
+    isNowMoved,
   };
 }
 

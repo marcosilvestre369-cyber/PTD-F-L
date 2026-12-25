@@ -1292,6 +1292,27 @@ app.post('/api/vacations/toggle-day', authenticateToken, requireRole(['ADMIN']),
   return res.json(result);
 }, { label: 'vacations:toggle-day' }));
 
+app.post('/api/vacations/move-rest-day', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
+  const { collaboratorNumber, fromDate, toDate } = req.body as {
+    collaboratorNumber?: string;
+    fromDate?: string;
+    toDate?: string;
+  };
+  if (!collaboratorNumber || !fromDate || !toDate) {
+    return res.status(400).json({ error: 'Colaborador, data de origem e data de destino são obrigatórios.' });
+  }
+  const result = await storage.moveCollaboratorRestDay(
+    String(collaboratorNumber),
+    String(fromDate),
+    String(toDate),
+    req.user!
+  );
+  if (!result.success) {
+    return res.status(400).json({ error: result.error });
+  }
+  return res.json(result);
+}, { label: 'vacations:move-rest-day' }));
+
 app.patch('/api/vacations/collaborators/:id', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
   const { contractType, vacationShift, restCycleWeek1Index, vacationDaysEntitlement } = req.body;
   const result = await storage.updateCollaboratorVacationSettings(

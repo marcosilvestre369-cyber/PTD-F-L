@@ -15,6 +15,7 @@ export interface Collaborator {
   vacationShift?: VacationShift; // Turno para mapa de férias (Manhã / Tarde)
   restCycleWeek1Index?: number; // Índice 0..5 na semana 04/01/2027 a 10/01/2027
   vacationDaysEntitlement?: number; // Direito anual de dias de férias (defeito: 22, ajustável ex: +2 extra = 24)
+  vacationRestDayOverrides2027?: Record<string, string[]>; // Overrides de folgas 2027 por semana ISO (chave: Segunda YYYY-MM-DD -> datas YYYY-MM-DD)
   pin?: string; // Armazenado no servidor (hash ou PIN individual)
   createdAt: string;
   updatedAt: string;
@@ -588,7 +589,8 @@ export interface VacationCollaboratorSummary {
   hasSummerPeriod: boolean;
   periods: VacationPeriod[];
   carryOverPeriods: VacationCarryOverPeriod[];
-  restDays2027: string[]; // Todas as folgas calculadas em 2027 (YYYY-MM-DD)
+  restDays2027: string[]; // Todas as folgas ativas em 2027 (YYYY-MM-DD)
+  movedRestDays2027?: string[]; // Folgas movidas para fora do dia original (assinaladas a vermelho)
 }
 
 export interface VacationOverviewResponse {

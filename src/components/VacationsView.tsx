@@ -67,6 +67,7 @@ const WEEKDAY_INITIALS_PT = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
 const ENTITLEMENT_OPTIONS = [22, 23, 24, 25, 26];
 const VACATION_ALLOWED_MIN_DATE = '2027-02-16';
 const VACATION_ALLOWED_MAX_DATE = '2027-11-21';
+const REST_CYCLE_ANCHOR_MONDAY = '2027-01-04';
 
 function formatDatePt(iso: string): string {
   const parts = iso.split('-');
@@ -94,6 +95,13 @@ function diffDaysIso(startIso: string, endIso: string): number {
   const [sy, sm, sd] = startIso.split('-').map(Number);
   const [ey, em, ed] = endIso.split('-').map(Number);
   return Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000);
+}
+
+function getMondayOfIsoWeek(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0=Dom, 1=Seg..6=Sáb
+  const isoDow = dow === 0 ? 7 : dow;
+  return addDaysIso(iso, -(isoDow - 1));
 }
 
 function doesPeriodOccupyQuinzena(
@@ -141,10 +149,23 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
   const [selectedMonth, setSelectedMonth] = useState<number>(2); // Fevereiro 2027 (início do período de marcação)
   const [shiftFilter, setShiftFilter] = useState<'TODOS' | 'MANHA' | 'TARDE'>('TODOS');
 
-  // Edição inline de dias de direito e duplo clique no calendário (Admin)
+  // Edição inline de dias de direito, duplo clique e arrastar folgas no calendário (Admin)
   const [savingColabId, setSavingColabId] = useState<string | null>(null);
   const [deletingPeriodId, setDeletingPeriodId] = useState<string | null>(null);
   const [busyCellKeys, setBusyCellKeys] = useState<Set<string>>(() => new Set());
+  const [draggingRest, setDraggingRest] = useState<{
+    collaboratorNumber: string;
+    collaboratorName: string;
+    fromDate: string;
+    weekMonday: string;
+  } | null>(null);
+  const [pickedRest, setPickedRest] = useState<{
+    collaboratorNumber: string;
+    collaboratorName: string;
+    fromDate: string;
+    weekMonday: string;
+  } | null>(null);
+  const [dragOverCellKey, setDragOverCellKey] = useState<string | null>(null);
 
   // Controlo de duplo toque em ecrãs táteis, proteção contra duplo disparo e fila sequencial
   const lastTouchTapRef = useRef<{ key: string; ts: number } | null>(null);
@@ -164,6 +185,23 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
       setSubView('mapa');
     }
   }, [canViewPeriodsSummary, subView]);
+
+  useEffect(() => {
+    setPickedRest(null);
+    setDraggingRest(null);
+    setDragOverCellKey(null);
+  }, [subView]);
+
+  useEffect(() => {
+    if (!pickedRest) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPickedRest(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [pickedRest]);
 
   const loadOverview = async (signal?: AbortSignal) => {
     setIsLoading(true);
@@ -349,6 +387,59 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
     }
   };
 
+  const handleMoveRestDay = (
+    colab: VacationCollaboratorSummary,
+    fromDate: string,
+    toDate: string
+  ) => {
+    if (!isAdmin || fromDate === toDate) return;
+    const fromKey = `${colab.mecanographicNumber}:${fromDate}`;
+    const toKey = `${colab.mecanographicNumber}:${toDate}`;
+
+    setDraggingRest(null);
+    setPickedRest(null);
+    setDragOverCellKey(null);
+    setBusyCellKeys(prev => {
+      const next = new Set(prev);
+      next.add(fromKey);
+      next.add(toKey);
+      return next;
+    });
+    setFeedback(null);
+
+    toggleQueueRef.current = toggleQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        try {
+          const res = await api.moveCollaboratorRestDay({
+            collaboratorNumber: colab.mecanographicNumber,
+            fromDate,
+            toDate,
+          });
+          setOverview(res.overview);
+          setFeedback({
+            success: true,
+            text: res.isNowMoved
+              ? `Folga alterada: ${colab.name} · ${formatDatePt(fromDate)} → ${formatDatePt(toDate)} (assinalada a vermelho).`
+              : `Folga reposta no dia original: ${colab.name} · ${formatDatePt(toDate)}.`,
+          });
+        } catch (err: any) {
+          setFeedback({
+            success: false,
+            text: err.message || 'Não foi possível mover a folga para o dia selecionado.',
+          });
+        } finally {
+          setBusyCellKeys(prev => {
+            if (!prev.has(fromKey) && !prev.has(toKey)) return prev;
+            const next = new Set(prev);
+            next.delete(fromKey);
+            next.delete(toKey);
+            return next;
+          });
+        }
+      });
+  };
+
   const handleUpdateEntitlement = async (colab: VacationCollaboratorSummary, nextDays: number) => {
     if (!isAdmin) return;
     setSavingColabId(colab.id);
@@ -494,6 +585,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
         </tr>
         {list.map(c => {
           const restSet = new Set(c.restDays2027);
+          const movedRestSet = new Set(c.movedRestDays2027 || []);
           const vacDateToPeriod = new Map<string, (typeof c.periods)[number]>();
           for (const p of c.periods) {
             for (const vd of p.vacationDates) {
@@ -510,6 +602,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
             }
           }
           const isMe = c.mecanographicNumber === currentUser.mecanographicNumber;
+          const activeMoveSource = draggingRest || pickedRest;
 
           return (
             <tr
@@ -559,6 +652,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                 const vacPeriod = vacDateToPeriod.get(d.iso);
                 const carryOverPeriod = carryOverDateToPeriod.get(d.iso);
                 const isRest = restSet.has(d.iso);
+                const isMovedRest = isRest && movedRestSet.has(d.iso);
                 const cellKey = `${c.mecanographicNumber}:${d.iso}`;
                 const isCellBusy = busyCellKeys.has(cellKey);
                 const blockedByOther =
@@ -570,6 +664,33 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                   !d.isOutsideWindow
                     ? getSameShiftBlocker(c, d.iso)
                     : null;
+
+                const canDragRest =
+                  isAdmin &&
+                  isRest &&
+                  !d.holidayName &&
+                  !vacPeriod &&
+                  !carryOverPeriod &&
+                  d.iso >= REST_CYCLE_ANCHOR_MONDAY;
+
+                const isBeingMovedSource =
+                  !!activeMoveSource &&
+                  activeMoveSource.collaboratorNumber === c.mecanographicNumber &&
+                  activeMoveSource.fromDate === d.iso;
+
+                const isValidDropTarget =
+                  isAdmin &&
+                  !!activeMoveSource &&
+                  activeMoveSource.collaboratorNumber === c.mecanographicNumber &&
+                  activeMoveSource.fromDate !== d.iso &&
+                  getMondayOfIsoWeek(d.iso) === activeMoveSource.weekMonday &&
+                  !isRest &&
+                  !d.holidayName &&
+                  !vacPeriod &&
+                  !carryOverPeriod &&
+                  d.iso >= REST_CYCLE_ANCHOR_MONDAY;
+
+                const isDragOverTarget = isValidDropTarget && dragOverCellKey === cellKey;
 
                 let cellClass = 'bg-surface-card text-transparent';
                 let cellCode = '';
@@ -591,11 +712,17 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                   cellCode = 'FR';
                   cellTitle = `${formatDatePt(d.iso)} — Feriado Oficial: ${d.holidayName}${isRest ? ' (também coincide com folga)' : ''}`;
                 } else if (isRest) {
-                  cellClass = d.isEasterBlocked
-                    ? 'bg-danger-tint text-danger-ink font-bold'
-                    : 'bg-surface-container text-on-surface-muted font-semibold';
-                  cellCode = 'FL';
-                  cellTitle = `${c.name} · ${formatDatePt(d.iso)} — Folga (ciclo 6 semanas)${d.isEasterBlocked ? ' · Semana da Páscoa' : ''}`;
+                  if (isMovedRest) {
+                    cellClass = 'bg-red-600 dark:bg-red-500 text-white font-bold';
+                    cellCode = 'FL';
+                    cellTitle = `${c.name} · ${formatDatePt(d.iso)} — Folga Alterada (fora do dia original)${d.isEasterBlocked ? ' · Semana da Páscoa' : ''}${isAdmin ? ' · Arraste ou clique para mover na mesma semana' : ''}`;
+                  } else {
+                    cellClass = d.isEasterBlocked
+                      ? 'bg-danger-tint text-danger-ink font-bold'
+                      : 'bg-surface-container text-on-surface-muted font-semibold';
+                    cellCode = 'FL';
+                    cellTitle = `${c.name} · ${formatDatePt(d.iso)} — Folga (ciclo 6 semanas)${d.isEasterBlocked ? ' · Semana da Páscoa' : ''}${isAdmin ? ' · Arraste ou clique para mover na mesma semana' : ''}`;
+                  }
                 } else if (d.isEasterBlocked) {
                   cellClass = 'bg-danger-tint text-danger-ink font-bold';
                   cellCode = 'P';
@@ -615,19 +742,83 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                   isInteractiveHighlight = true;
                 }
 
-                const hoverClass =
-                  isAdmin && isInteractiveHighlight
-                    ? vacPeriod
-                      ? 'hover:brightness-110 cursor-pointer'
-                      : 'hover:bg-primary/15 hover:text-primary hover:ring-1 hover:ring-primary/40 cursor-pointer'
-                    : isAdmin
-                    ? 'cursor-not-allowed'
-                    : '';
+                if (isValidDropTarget && activeMoveSource) {
+                  cellTitle = `Largar ou clicar para mover a folga de ${formatDateShort(activeMoveSource.fromDate)} para ${formatDatePt(d.iso)}`;
+                }
+
+                const hoverClass = isValidDropTarget
+                  ? isDragOverTarget
+                    ? 'ring-2 ring-primary bg-primary/25 text-primary scale-105 cursor-pointer'
+                    : 'ring-1 ring-primary/70 border border-dashed border-primary/80 bg-primary/10 hover:bg-primary/20 cursor-pointer'
+                  : canDragRest
+                  ? `cursor-grab active:cursor-grabbing hover:brightness-95 dark:hover:brightness-110 hover:ring-1 hover:ring-primary/60 ${
+                      isBeingMovedSource
+                        ? 'ring-2 ring-primary ring-offset-1 ring-offset-surface-card opacity-80'
+                        : ''
+                    }`
+                  : isAdmin && isInteractiveHighlight
+                  ? vacPeriod
+                    ? 'hover:brightness-110 cursor-pointer'
+                    : 'hover:bg-primary/15 hover:text-primary hover:ring-1 hover:ring-primary/40 cursor-pointer'
+                  : isAdmin
+                  ? 'cursor-not-allowed'
+                  : '';
 
                 return (
                   <td
                     key={d.iso}
                     title={cellTitle}
+                    onDragOver={
+                      isValidDropTarget
+                        ? e => {
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            if (dragOverCellKey !== cellKey) {
+                              setDragOverCellKey(cellKey);
+                            }
+                          }
+                        : undefined
+                    }
+                    onDragLeave={
+                      isValidDropTarget
+                        ? () => {
+                            if (dragOverCellKey === cellKey) {
+                              setDragOverCellKey(null);
+                            }
+                          }
+                        : undefined
+                    }
+                    onDrop={
+                      isValidDropTarget
+                        ? e => {
+                            e.preventDefault();
+                            let src: { collaboratorNumber: string; fromDate: string } | null =
+                              draggingRest;
+                            if (!src) {
+                              try {
+                                const raw = e.dataTransfer.getData('text/plain');
+                                if (raw) {
+                                  const parsed = JSON.parse(raw);
+                                  if (parsed?.collaboratorNumber && parsed?.fromDate) {
+                                    src = parsed;
+                                  }
+                                }
+                              } catch {
+                                // ignore invalid transfer data
+                              }
+                            }
+                            setDraggingRest(null);
+                            setDragOverCellKey(null);
+                            if (
+                              src &&
+                              src.collaboratorNumber === c.mecanographicNumber &&
+                              src.fromDate !== d.iso
+                            ) {
+                              handleMoveRestDay(c, src.fromDate, d.iso);
+                            }
+                          }
+                        : undefined
+                    }
                     className={`p-0.5 text-center border-r border-line-subtle/60 select-none ${
                       d.isWeekend &&
                       !vacPeriod &&
@@ -643,8 +834,68 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                     {isAdmin ? (
                       <button
                         type="button"
-                        onDoubleClick={() => handleToggleDay(c, d.iso)}
-                        onTouchEnd={e => handleCellTouchEnd(e, c, d.iso)}
+                        draggable={canDragRest && !isCellBusy}
+                        onDragStart={
+                          canDragRest
+                            ? e => {
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData(
+                                  'text/plain',
+                                  JSON.stringify({
+                                    collaboratorNumber: c.mecanographicNumber,
+                                    fromDate: d.iso,
+                                  })
+                                );
+                                setPickedRest(null);
+                                setDraggingRest({
+                                  collaboratorNumber: c.mecanographicNumber,
+                                  collaboratorName: c.name,
+                                  fromDate: d.iso,
+                                  weekMonday: getMondayOfIsoWeek(d.iso),
+                                });
+                              }
+                            : undefined
+                        }
+                        onDragEnd={
+                          canDragRest
+                            ? () => {
+                                setDraggingRest(null);
+                                setDragOverCellKey(null);
+                              }
+                            : undefined
+                        }
+                        onClick={
+                          canDragRest
+                            ? () => {
+                                if (isCellBusy) return;
+                                setPickedRest(prev =>
+                                  prev &&
+                                  prev.collaboratorNumber === c.mecanographicNumber &&
+                                  prev.fromDate === d.iso
+                                    ? null
+                                    : {
+                                        collaboratorNumber: c.mecanographicNumber,
+                                        collaboratorName: c.name,
+                                        fromDate: d.iso,
+                                        weekMonday: getMondayOfIsoWeek(d.iso),
+                                      }
+                                );
+                              }
+                            : isValidDropTarget && pickedRest
+                            ? e => {
+                                e.stopPropagation();
+                                handleMoveRestDay(c, pickedRest.fromDate, d.iso);
+                              }
+                            : undefined
+                        }
+                        onDoubleClick={() => {
+                          if (canDragRest || pickedRest) return;
+                          handleToggleDay(c, d.iso);
+                        }}
+                        onTouchEnd={e => {
+                          if (canDragRest || pickedRest) return;
+                          handleCellTouchEnd(e, c, d.iso);
+                        }}
                         disabled={isCellBusy}
                         aria-label={cellTitle}
                         className={`w-full h-7 min-w-[24px] rounded-[5px] flex items-center justify-center text-[10px] font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/60 transition-all ${cellClass} ${hoverClass} ${
@@ -957,6 +1208,12 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                   <span>Folga (Ciclo 6 sem.)</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
+                  <span className="w-5 h-5 rounded-[4px] bg-red-600 dark:bg-red-500 text-white font-mono font-bold text-[10px] inline-flex items-center justify-center">
+                    FL
+                  </span>
+                  <span>Folga Alterada</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
                   <span className="w-5 h-5 rounded-[4px] bg-amber-tint border border-amber-border text-amber-ink font-mono font-bold text-[10px] inline-flex items-center justify-center">
                     FR
                   </span>
@@ -1012,6 +1269,23 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
               })}
             </div>
           </div>
+
+          {/* Barra contextual ao selecionar uma folga para mover (suporte clique/toque) */}
+          {isAdmin && pickedRest && (
+            <div className="px-4 py-2.5 bg-primary/10 border-b border-primary/30 text-xs text-on-surface flex flex-wrap items-center justify-between gap-2">
+              <span>
+                A mover folga de <strong>{pickedRest.collaboratorName}</strong> (
+                <span className="font-mono font-semibold">{formatDatePt(pickedRest.fromDate)}</span>) — selecione outro dia assinalado na mesma semana (Segunda a Domingo).
+              </span>
+              <button
+                type="button"
+                onClick={() => setPickedRest(null)}
+                className="px-2.5 py-1 rounded-md border border-line bg-surface-card hover:bg-surface-container text-[11px] font-semibold text-on-surface cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          )}
 
           {/* Grelha Mensal Horizontal */}
           <div className="overflow-x-auto">
@@ -1091,7 +1365,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
             </div>
             {isAdmin && (
               <span className="text-[11px] text-primary font-medium">
-                Duplo clique no quadrado de qualquer dia útil para adicionar ou apagar férias (respeitando o limite de dias do colaborador, sem folgas nem feriados).
+                Duplo clique num dia útil para adicionar/apagar férias · Arraste (ou clique) numa folga FL para a mover para outro dia da mesma semana (fica a vermelho fora do dia original).
               </span>
             )}
           </div>

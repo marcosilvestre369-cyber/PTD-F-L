@@ -242,7 +242,7 @@ export function exportVacationsPdf(
     doc.setFontSize(7.5);
     doc.setTextColor(203, 213, 225);
     doc.text(
-      'Legenda: F = Férias 2027  |  FA = Férias Ano Anterior  |  FL = Folga  |  FR = Feriado PT  |  P = Páscoa (Bloqueada)',
+      'Legenda: F = Férias 2027  |  FA = Ano Anterior  |  FL = Folga  |  FL (Vermelho) = Folga Alterada  |  FR = Feriado PT  |  P = Páscoa',
       pageWidth - 12,
       10,
       {
@@ -278,6 +278,7 @@ export function exportVacationsPdf(
 
       for (const c of list) {
         const restSet = new Set(c.restDays2027);
+        const movedRestSet = new Set(c.movedRestDays2027 || []);
         const vacDateSet = new Set<string>();
         for (const p of c.periods) {
           for (const vd of p.vacationDates) {
@@ -307,6 +308,7 @@ export function exportVacationsPdf(
           const isVac = vacDateSet.has(iso);
           const isCarryOver = carryOverDateSet.has(iso);
           const isRest = restSet.has(iso);
+          const isMovedRest = isRest && movedRestSet.has(iso);
 
           if (isVac) {
             row.push({
@@ -334,6 +336,16 @@ export function exportVacationsPdf(
               styles: {
                 fillColor: [254, 243, 199],
                 textColor: [146, 64, 14],
+                fontStyle: 'bold',
+                halign: 'center',
+              },
+            });
+          } else if (isMovedRest) {
+            row.push({
+              content: 'FL',
+              styles: {
+                fillColor: [220, 38, 38],
+                textColor: [255, 255, 255],
                 fontStyle: 'bold',
                 halign: 'center',
               },

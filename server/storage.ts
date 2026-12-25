@@ -65,10 +65,12 @@ import {
   getCarryOverVacationPeriodsForCollaborator,
   getMonthlyShiftOverridesForCollaborator,
   computeAllRestDaysForYear,
+  computeMovedRestDaysForYear,
   getActiveVacationPhase,
   getPhaseConfig,
   validateVacationBooking,
   validateCollaboratorToggleDay,
+  validateAndComputeMoveRestDay,
   formatDatePtShort,
 } from './vacationRules.ts';
 import {
@@ -1042,6 +1044,10 @@ class StorageManager {
         }
         if (c.vacationDaysEntitlement !== undefined) {
           delete c.vacationDaysEntitlement;
+          colabModified = true;
+        }
+        if (c.vacationRestDayOverrides2027 !== undefined) {
+          delete c.vacationRestDayOverrides2027;
           colabModified = true;
         }
         if ('vacationCycleManualOverride' in (c as any)) {
@@ -3792,6 +3798,7 @@ class StorageManager {
         if (target.restCycleWeek1Index !== updates.restCycleWeek1Index) {
           target.restCycleWeek1Index = updates.restCycleWeek1Index;
           (target as any).vacationCycleManualOverride = true;
+          delete target.vacationRestDayOverrides2027;
         }
       }
       if (
@@ -3808,6 +3815,7 @@ class StorageManager {
       delete target.vacationShift;
       delete target.restCycleWeek1Index;
       delete target.vacationDaysEntitlement;
+      delete target.vacationRestDayOverrides2027;
       delete (target as any).vacationCycleManualOverride;
     }
     target.updatedAt = new Date().toISOString();
@@ -3989,6 +3997,7 @@ class StorageManager {
       delete target.vacationShift;
       delete target.restCycleWeek1Index;
       delete target.vacationDaysEntitlement;
+      delete target.vacationRestDayOverrides2027;
       delete (target as any).vacationCycleManualOverride;
     }
     target.updatedAt = new Date().toISOString();
@@ -6588,12 +6597,14 @@ class StorageManager {
           c.contractType !== undefined ||
           c.vacationShift !== undefined ||
           c.restCycleWeek1Index !== undefined ||
-          c.vacationDaysEntitlement !== undefined
+          c.vacationDaysEntitlement !== undefined ||
+          c.vacationRestDayOverrides2027 !== undefined
         ) {
           delete c.contractType;
           delete c.vacationShift;
           delete c.restCycleWeek1Index;
           delete c.vacationDaysEntitlement;
+          delete c.vacationRestDayOverrides2027;
           delete (c as any).vacationCycleManualOverride;
           modified = true;
         }
@@ -6707,6 +6718,7 @@ class StorageManager {
         );
         target.restCycleWeek1Index = idx;
         (target as any).vacationCycleManualOverride = true;
+        delete target.vacationRestDayOverrides2027;
       }
     }
 
@@ -6771,8 +6783,23 @@ class StorageManager {
     const hasTenDayPeriod = periods.some(p => p.daysCount >= 10);
     const hasSummerPeriod = periods.some(p => p.isSummerPeriod);
 
-    const carryOverPeriods = getCarryOverVacationPeriodsForCollaborator(colab, restCycleWeek1Index);
+    const restDayOverrides = colab.vacationRestDayOverrides2027;
+    const carryOverPeriods = getCarryOverVacationPeriodsForCollaborator(
+      colab,
+      restCycleWeek1Index,
+      restDayOverrides
+    );
     const monthlyShiftOverrides = getMonthlyShiftOverridesForCollaborator(colab);
+    const restDays2027 = computeAllRestDaysForYear(
+      VACATION_YEAR,
+      restCycleWeek1Index,
+      restDayOverrides
+    );
+    const movedRestDays2027 = computeMovedRestDaysForYear(
+      VACATION_YEAR,
+      restCycleWeek1Index,
+      restDayOverrides
+    );
 
     return {
       id: colab.id,
@@ -6791,7 +6818,8 @@ class StorageManager {
       hasSummerPeriod,
       periods,
       carryOverPeriods,
-      restDays2027: computeAllRestDaysForYear(VACATION_YEAR, restCycleWeek1Index),
+      restDays2027,
+      ...(movedRestDays2027.length > 0 ? { movedRestDays2027 } : {}),
     };
   }
 
@@ -6989,6 +7017,7 @@ class StorageManager {
         contractType: summary.contractType,
         shift: summary.shift,
         restCycleWeek1Index: summary.restCycleWeek1Index,
+        restDayOverrides: colab.vacationRestDayOverrides2027,
         entitledDays: summary.entitledDays,
       },
       phase: phaseNum,
@@ -7098,6 +7127,7 @@ class StorageManager {
         contractType: summary.contractType,
         shift: summary.shift,
         restCycleWeek1Index: summary.restCycleWeek1Index,
+        restDayOverrides: colab.vacationRestDayOverrides2027,
         entitledDays: summary.entitledDays,
       },
       phase: phaseNum,
@@ -7225,6 +7255,7 @@ class StorageManager {
         contractType: summary.contractType,
         shift: summary.shift,
         restCycleWeek1Index: summary.restCycleWeek1Index,
+        restDayOverrides: colab.vacationRestDayOverrides2027,
         entitledDays: summary.entitledDays,
       },
       date: normalizedDate,
@@ -7355,6 +7386,91 @@ class StorageManager {
       action: validation.action,
       collaboratorNumber: colab.mecanographicNumber,
       date: normalizedDate,
+      overview: this.getVacationOverview(actor),
+    };
+  }
+
+  public async moveCollaboratorRestDay(
+    collaboratorNumber: string,
+    fromDate: string,
+    toDate: string,
+    actor: Collaborator
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    collaboratorNumber?: string;
+    fromDate?: string;
+    toDate?: string;
+    isNowMoved?: boolean;
+    overview?: VacationOverviewResponse;
+  }> {
+    if (actor.role !== 'ADMIN') {
+      return {
+        success: false,
+        error: 'Apenas o Administrador pode alterar dias de folga no mapa de férias.',
+      };
+    }
+
+    const normalizedNum = String(collaboratorNumber || '').trim();
+    const normalizedFrom = String(fromDate || '').trim();
+    const normalizedTo = String(toDate || '').trim();
+
+    const colab = this.store.collaborators.find(
+      c => c.mecanographicNumber === normalizedNum && c.status === 'ATIVO'
+    );
+    if (!colab) {
+      return { success: false, error: 'Colaborador não encontrado ou inativo.' };
+    }
+
+    const summary = this.buildVacationCollaboratorSummary(colab);
+    const validation = validateAndComputeMoveRestDay({
+      collaborator: {
+        id: colab.id,
+        mecanographicNumber: colab.mecanographicNumber,
+        name: colab.name,
+        contractType: summary.contractType,
+        restCycleWeek1Index: summary.restCycleWeek1Index,
+        restDayOverrides: colab.vacationRestDayOverrides2027,
+      },
+      fromDate: normalizedFrom,
+      toDate: normalizedTo,
+      existingPeriodsAll: this.store.vacationPeriods || [],
+    });
+
+    if (!validation.valid || !validation.nextOverrides) {
+      return {
+        success: false,
+        error: validation.error || 'Não foi possível mover a folga para o dia selecionado.',
+      };
+    }
+
+    if (Object.keys(validation.nextOverrides).length > 0) {
+      colab.vacationRestDayOverrides2027 = validation.nextOverrides;
+    } else {
+      delete colab.vacationRestDayOverrides2027;
+    }
+    colab.updatedAt = new Date().toISOString();
+
+    this.logAudit(
+      actor.mecanographicNumber,
+      actor.name,
+      'MOVER_FOLGA',
+      'Férias',
+      `Folga de ${colab.name} (${colab.mecanographicNumber}) alterada: ${formatDatePtShort(normalizedFrom)} -> ${formatDatePtShort(normalizedTo)}${validation.isNowMoved ? ' (fora do dia original)' : ' (reposta no dia original)'}`
+    );
+
+    this.save();
+    await this.waitBrieflyForFirestore(
+      this.persistToFirestore('collaborators', colab.id, colab),
+      300
+    );
+
+    return {
+      success: true,
+      collaboratorNumber: colab.mecanographicNumber,
+      fromDate: normalizedFrom,
+      toDate: normalizedTo,
+      isNowMoved: validation.isNowMoved,
       overview: this.getVacationOverview(actor),
     };
   }

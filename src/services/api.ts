@@ -792,6 +792,24 @@ export const api = {
     });
   },
 
+  async moveCollaboratorRestDay(payload: {
+    collaboratorNumber: string;
+    fromDate: string;
+    toDate: string;
+  }): Promise<{
+    success: boolean;
+    collaboratorNumber: string;
+    fromDate: string;
+    toDate: string;
+    isNowMoved?: boolean;
+    overview: VacationOverviewResponse;
+  }> {
+    return this.request('/api/vacations/move-rest-day', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   async updateCollaboratorVacationSettings(
     collaboratorId: string,
     payload: {
