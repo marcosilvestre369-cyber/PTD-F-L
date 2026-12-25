@@ -96,8 +96,8 @@ export const VACATION_PHASES_2027: ReadonlyArray<VacationPhaseConfig> = [
   {
     phase: 2,
     label: '2.ª Fase',
-    startDate: '2026-12-26',
-    endDate: '2026-12-31',
+    startDate: '2026-12-28',
+    endDate: '2027-01-03',
     minDays: 7,
     maxDays: 11,
     usesQuinzena: true,
@@ -109,8 +109,8 @@ export const VACATION_PHASES_2027: ReadonlyArray<VacationPhaseConfig> = [
   {
     phase: 3,
     label: '3.ª Fase',
-    startDate: '2027-01-02',
-    endDate: '2027-01-06',
+    startDate: '2027-01-04',
+    endDate: '2027-01-10',
     minDays: 1,
     maxDays: 15,
     usesQuinzena: false,
