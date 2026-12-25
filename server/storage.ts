@@ -63,6 +63,7 @@ import {
   VACATION_PHASES_2027,
   findDefaultVacationProfile,
   getCarryOverVacationPeriodsForCollaborator,
+  getMonthlyShiftOverridesForCollaborator,
   computeAllRestDaysForYear,
   getActiveVacationPhase,
   getPhaseConfig,
@@ -6771,6 +6772,7 @@ class StorageManager {
     const hasSummerPeriod = periods.some(p => p.isSummerPeriod);
 
     const carryOverPeriods = getCarryOverVacationPeriodsForCollaborator(colab, restCycleWeek1Index);
+    const monthlyShiftOverrides = getMonthlyShiftOverridesForCollaborator(colab);
 
     return {
       id: colab.id,
@@ -6779,6 +6781,7 @@ class StorageManager {
       role: colab.role,
       contractType: colab.contractType || 'CONTRATO',
       shift,
+      ...(monthlyShiftOverrides ? { monthlyShiftOverrides } : {}),
       restCycleWeek1Index,
       restCycleWeek1Label: REST_CYCLE_SEQUENCE[restCycleWeek1Index]?.label || 'Sábado e Domingo',
       entitledDays,

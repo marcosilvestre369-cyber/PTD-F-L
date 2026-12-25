@@ -229,6 +229,69 @@ export function getCarryOverVacationPeriodsForCollaborator(
   });
 }
 
+// Trocas temporárias de turno no mapa mensal de 2027 (apenas no mês indicado)
+export interface MonthlyVacationShiftOverride {
+  mecanographicNumber: string;
+  normalizedName: string;
+  month: number; // 1..12
+  shift: VacationShift;
+}
+
+export const MONTHLY_SHIFT_OVERRIDES_2027: ReadonlyArray<MonthlyVacationShiftOverride> = [
+  {
+    mecanographicNumber: '294114',
+    normalizedName: 'GILBERTO LOPES',
+    month: 2, // Apenas Fevereiro 2027
+    shift: 'TARDE',
+  },
+  {
+    mecanographicNumber: '415681',
+    normalizedName: 'GABRYEL ALVES',
+    month: 2, // Apenas Fevereiro 2027
+    shift: 'MANHA',
+  },
+];
+
+export function getMonthlyShiftOverridesForCollaborator(
+  colab: Pick<Collaborator, 'mecanographicNumber' | 'name'>
+): Record<number, VacationShift> | undefined {
+  const num = String(colab.mecanographicNumber || '').trim();
+  const normName = normalizeNameBasic(colab.name);
+  const overrides: Record<number, VacationShift> = {};
+  let hasAny = false;
+  for (const cfg of MONTHLY_SHIFT_OVERRIDES_2027) {
+    if (cfg.mecanographicNumber === num || cfg.normalizedName === normName) {
+      overrides[cfg.month] = cfg.shift;
+      hasAny = true;
+    }
+  }
+  return hasAny ? overrides : undefined;
+}
+
+export function getEffectiveVacationShiftForMonth(
+  colab: Pick<Collaborator, 'mecanographicNumber' | 'name'>,
+  baseShift: VacationShift,
+  month: number
+): VacationShift {
+  const overrides = getMonthlyShiftOverridesForCollaborator(colab);
+  return overrides?.[month] ?? baseShift;
+}
+
+export function getEffectiveVacationShiftForDate(
+  colab: Pick<Collaborator, 'mecanographicNumber' | 'name'>,
+  baseShift: VacationShift,
+  isoDate: string
+): VacationShift {
+  const parts = String(isoDate || '').split('-');
+  if (parts.length !== 3) return baseShift;
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  if (year !== VACATION_YEAR || !Number.isInteger(month) || month < 1 || month > 12) {
+    return baseShift;
+  }
+  return getEffectiveVacationShiftForMonth(colab, baseShift, month);
+}
+
 export function parseIsoDateUtc(dateStr: string): Date {
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, d));
@@ -715,10 +778,9 @@ export function validateVacationBooking(params: {
   let resolvedQuinzena: VacationQuinzena | undefined;
   let effectiveStartDate = requestedStartDate || '';
 
-  const sameShiftOtherPeriods = activePeriodsAll.filter(
+  const otherCollaboratorPeriods = activePeriodsAll.filter(
     p =>
       p.year === VACATION_YEAR &&
-      p.shift === collaborator.shift &&
       p.mecanographicNumber !== collaborator.mecanographicNumber
   );
 
@@ -734,11 +796,25 @@ export function validateVacationBooking(params: {
           error: 'Esta quinzena inclui a Semana da Páscoa (22/03 a 28/03/2027) e está bloqueada.',
         };
       }
-      const qShiftOccupant = sameShiftOtherPeriods.find(p =>
+      const effectiveColabShiftForQuinzena = getEffectiveVacationShiftForMonth(
+        collaborator,
+        collaborator.shift,
+        resolvedQuinzena.month
+      );
+      const sameShiftForQuinzena = otherCollaboratorPeriods.filter(
+        p =>
+          getEffectiveVacationShiftForMonth(
+            { mecanographicNumber: p.mecanographicNumber, name: p.collaboratorName },
+            p.shift,
+            resolvedQuinzena!.month
+          ) === effectiveColabShiftForQuinzena
+      );
+      const qShiftOccupant = sameShiftForQuinzena.find(p =>
         doesPeriodOccupyQuinzena(p, resolvedQuinzena!)
       );
       if (qShiftOccupant) {
-        const shiftLabel = collaborator.shift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde';
+        const shiftLabel =
+          effectiveColabShiftForQuinzena === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde';
         return {
           valid: false,
           error: `A quinzena selecionada já está ocupada no ${shiftLabel} por ${qShiftOccupant.collaboratorName}.`,
@@ -746,7 +822,7 @@ export function validateVacationBooking(params: {
       }
 
       const suggestedStart = getAvailableStartDateInQuinzena(resolvedQuinzena, [
-        ...sameShiftOtherPeriods,
+        ...sameShiftForQuinzena,
         ...ownPeriods,
       ]);
 
@@ -817,16 +893,40 @@ export function validateVacationBooking(params: {
     };
   }
 
-  // Regra de Turno: só pode ir 1 colaborador por turno de cada vez
-  const shiftConflict = sameShiftOtherPeriods.find(p =>
-    doVacationSpansOverlap(
-      { startDate: p.startDate, endDate: p.endDate },
-      { startDate: calc.startDate!, endDate: calc.endDate! }
-    )
-  );
+  // Regra de Turno: só pode ir 1 colaborador por turno de cada vez (respeitando trocas mensais temporárias)
+  let shiftConflict: VacationPeriod | undefined;
+  let conflictShift: VacationShift = collaborator.shift;
+
+  for (const p of otherCollaboratorPeriods) {
+    if (
+      !doVacationSpansOverlap(
+        { startDate: p.startDate, endDate: p.endDate },
+        { startDate: calc.startDate!, endDate: calc.endDate! }
+      )
+    ) {
+      continue;
+    }
+    const overlapStart = p.startDate > calc.startDate! ? p.startDate : calc.startDate!;
+    const overlapEnd = p.endDate < calc.endDate! ? p.endDate : calc.endDate!;
+    const overlapDates = enumerateDateSpan(overlapStart, overlapEnd);
+    const matchedDate = overlapDates.find(
+      d =>
+        getEffectiveVacationShiftForDate(collaborator, collaborator.shift, d) ===
+        getEffectiveVacationShiftForDate(
+          { mecanographicNumber: p.mecanographicNumber, name: p.collaboratorName },
+          p.shift,
+          d
+        )
+    );
+    if (matchedDate) {
+      shiftConflict = p;
+      conflictShift = getEffectiveVacationShiftForDate(collaborator, collaborator.shift, matchedDate);
+      break;
+    }
+  }
 
   if (shiftConflict) {
-    const shiftLabel = collaborator.shift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde';
+    const shiftLabel = conflictShift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde';
     return {
       valid: false,
       error: `Conflito no ${shiftLabel}: ${shiftConflict.collaboratorName} já tem férias marcadas entre ${formatDatePtShort(shiftConflict.startDate)} e ${formatDatePtShort(shiftConflict.endDate)}. Só pode estar de férias 1 colaborador por turno de cada vez.`,

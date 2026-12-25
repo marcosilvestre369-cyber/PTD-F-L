@@ -373,8 +373,15 @@ export function exportVacationsPdf(
       }
     };
 
-    appendShiftMonthRows('TURNO DA MANHÃ', morningColabs);
-    appendShiftMonthRows('TURNO DA TARDE', afternoonColabs);
+    const monthMorningColabs = overview.collaborators
+      .filter(c => (c.monthlyShiftOverrides?.[month] ?? c.shift) === 'MANHA')
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt'));
+    const monthAfternoonColabs = overview.collaborators
+      .filter(c => (c.monthlyShiftOverrides?.[month] ?? c.shift) === 'TARDE')
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt'));
+
+    appendShiftMonthRows('TURNO DA MANHÃ', monthMorningColabs);
+    appendShiftMonthRows('TURNO DA TARDE', monthAfternoonColabs);
 
     const nameColWidth = 42;
     const dayColWidth = Math.min(7.5, (pageWidth - 20 - nameColWidth) / numDays);
@@ -419,6 +426,14 @@ export function exportVacationsPdf(
         .map(h => `${formatDatePt(h.date)} (${h.name})`)
         .join('  ·  ')}`;
       doc.text(text, 10, Math.min(200, tableEndY + 6));
+    }
+    if (month === 2) {
+      doc.setTextColor(71, 85, 105);
+      doc.text(
+        'Troca temporária em Fevereiro: Gilberto Lopes no Turno da Tarde e Gabryel Alves no Turno da Manhã.',
+        10,
+        Math.min(205, tableEndY + 11)
+      );
     }
     if (month === 3) {
       doc.setTextColor(153, 27, 27);

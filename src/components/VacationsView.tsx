@@ -112,6 +112,22 @@ function doesPeriodOccupyQuinzena(
   return diffDaysIso(quinzena.startDate, period.endDate) >= 4;
 }
 
+function getEffectiveShiftForMonth(
+  colab: Pick<VacationCollaboratorSummary, 'shift' | 'monthlyShiftOverrides'>,
+  month: number
+): 'MANHA' | 'TARDE' {
+  return colab.monthlyShiftOverrides?.[month] ?? colab.shift;
+}
+
+function getEffectiveShiftForDate(
+  colab: Pick<VacationCollaboratorSummary, 'shift' | 'monthlyShiftOverrides'>,
+  dateIso: string
+): 'MANHA' | 'TARDE' {
+  const month = Number(dateIso.split('-')[1]);
+  if (!Number.isInteger(month) || month < 1 || month > 12) return colab.shift;
+  return getEffectiveShiftForMonth(colab, month);
+}
+
 export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => {
   const isAdmin = currentUser.role === 'ADMIN';
   const canViewPeriodsSummary = currentUser.role === 'ADMIN' || currentUser.role === 'ADMIN_2';
@@ -190,6 +206,23 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
     [filteredCollaborators]
   );
 
+  // Turnos específicos do mês selecionado no Mapa Mensal 2027 (respeita trocas temporárias mensais, ex: Fevereiro)
+  const monthMorningColabs = useMemo(() => {
+    if (!overview) return [];
+    if (shiftFilter === 'TARDE') return [];
+    return overview.collaborators
+      .filter(c => getEffectiveShiftForMonth(c, selectedMonth) === 'MANHA')
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt'));
+  }, [overview, selectedMonth, shiftFilter]);
+
+  const monthAfternoonColabs = useMemo(() => {
+    if (!overview) return [];
+    if (shiftFilter === 'MANHA') return [];
+    return overview.collaborators
+      .filter(c => getEffectiveShiftForMonth(c, selectedMonth) === 'TARDE')
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt'));
+  }, [overview, selectedMonth, shiftFilter]);
+
   const monthDays = useMemo(() => {
     if (!overview) return [];
     const total = getDaysInMonth(overview.year, selectedMonth);
@@ -227,8 +260,9 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
     dateIso: string
   ): string | null => {
     if (!overview) return null;
+    const colabEffectiveShift = getEffectiveShiftForDate(colab, dateIso);
     for (const other of overview.collaborators) {
-      if (other.shift !== colab.shift) continue;
+      if (getEffectiveShiftForDate(other, dateIso) !== colabEffectiveShift) continue;
       if (other.mecanographicNumber === colab.mecanographicNumber) continue;
       const blockingPeriod = other.periods.find(
         p =>
@@ -575,7 +609,7 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                 } else if (blockedByOther) {
                   cellClass = 'bg-surface-container/60 text-on-surface-subtle/70';
                   cellCode = '×';
-                  cellTitle = `${formatDatePt(d.iso)} — ${blockedByOther} tem férias no ${c.shift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde'}${isAdmin ? ' (duplo clique para marcar férias)' : ''}`;
+                  cellTitle = `${formatDatePt(d.iso)} — ${blockedByOther} tem férias no ${getEffectiveShiftForDate(c, d.iso) === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde'}${isAdmin ? ' (duplo clique para marcar férias)' : ''}`;
                   isInteractiveHighlight = isAdmin;
                 } else {
                   isInteractiveHighlight = true;
@@ -1014,8 +1048,8 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                 </tr>
               </thead>
               <tbody>
-                {renderMonthShiftRows('Turno da Manhã', Sun, morningColabs)}
-                {renderMonthShiftRows('Turno da Tarde', Moon, afternoonColabs)}
+                {renderMonthShiftRows('Turno da Manhã', Sun, monthMorningColabs)}
+                {renderMonthShiftRows('Turno da Tarde', Moon, monthAfternoonColabs)}
               </tbody>
             </table>
           </div>
@@ -1040,9 +1074,14 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                 </span>
               )}
               {selectedMonth === 2 && (
-                <span className="text-amber-ink font-semibold">
-                  1.ª quinzena de Fevereiro (01/02 a 15/02/2027) indisponível para férias.
-                </span>
+                <>
+                  <span className="text-amber-ink font-semibold">
+                    1.ª quinzena de Fevereiro (01/02 a 15/02/2027) indisponível para férias.
+                  </span>
+                  <span className="text-on-surface-subtle">
+                    Troca temporária em Fevereiro: Gilberto Lopes (Tarde) e Gabryel Alves (Manhã).
+                  </span>
+                </>
               )}
               {selectedMonth === 3 && (
                 <span className="text-danger-ink font-semibold">
@@ -1280,17 +1319,23 @@ export const VacationsView: React.FC<VacationsViewProps> = ({ currentUser }) => 
                 </thead>
                 <tbody className="divide-y divide-line-subtle">
                   {overview.quinzenas.map(q => {
+                    const getPeriodShiftForQuinzena = (p: VacationPeriod) => {
+                      const colab = overview.collaborators.find(
+                        c => c.mecanographicNumber === p.mecanographicNumber
+                      );
+                      return colab ? getEffectiveShiftForMonth(colab, q.month) : p.shift;
+                    };
                     const morningOccupants = overview.periods.filter(
-                      p => p.shift === 'MANHA' && doesPeriodOccupyQuinzena(p, q)
+                      p => getPeriodShiftForQuinzena(p) === 'MANHA' && doesPeriodOccupyQuinzena(p, q)
                     );
                     const afternoonOccupants = overview.periods.filter(
-                      p => p.shift === 'TARDE' && doesPeriodOccupyQuinzena(p, q)
+                      p => getPeriodShiftForQuinzena(p) === 'TARDE' && doesPeriodOccupyQuinzena(p, q)
                     );
                     const getSpilloverStart = (shift: 'MANHA' | 'TARDE') => {
                       let latestEnd = '';
                       for (const p of overview.periods) {
                         if (
-                          p.shift === shift &&
+                          getPeriodShiftForQuinzena(p) === shift &&
                           !doesPeriodOccupyQuinzena(p, q) &&
                           p.startDate < q.startDate &&
                           p.endDate >= q.startDate

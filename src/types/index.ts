@@ -578,6 +578,7 @@ export interface VacationCollaboratorSummary {
   role: Role;
   contractType: ContractType;
   shift: VacationShift;
+  monthlyShiftOverrides?: Record<number, VacationShift>; // Trocas temporárias de turno por mês (ex: 2 = Fevereiro)
   restCycleWeek1Index: number;
   restCycleWeek1Label: string;
   entitledDays: number;

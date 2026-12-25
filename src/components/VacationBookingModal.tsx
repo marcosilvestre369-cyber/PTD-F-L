@@ -162,22 +162,52 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
   const [deleting, setDeleting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  // Períodos de colegas do MESMO turno
-  const sameShiftPeriods = useMemo(
-    () =>
-      overview.periods.filter(
-        p => p.shift === collaborator.shift && p.mecanographicNumber !== collaborator.mecanographicNumber
-      ),
-    [overview.periods, collaborator.shift, collaborator.mecanographicNumber]
+  const colabByNumber = useMemo(
+    () => new Map(overview.collaborators.map(c => [c.mecanographicNumber, c])),
+    [overview.collaborators]
   );
 
-  // Avaliar disponibilidade de cada quinzena para este colaborador e turno
+  const getShiftForMonth = (
+    target: Pick<VacationCollaboratorSummary, 'shift' | 'monthlyShiftOverrides'>,
+    month: number
+  ): 'MANHA' | 'TARDE' => target.monthlyShiftOverrides?.[month] ?? target.shift;
+
+  const getPeriodShiftForMonth = (p: VacationPeriod, month: number): 'MANHA' | 'TARDE' => {
+    const c = colabByNumber.get(p.mecanographicNumber);
+    return c ? getShiftForMonth(c, month) : p.shift;
+  };
+
+  const getShiftForDate = (
+    target: Pick<VacationCollaboratorSummary, 'shift' | 'monthlyShiftOverrides'>,
+    isoDate: string
+  ): 'MANHA' | 'TARDE' => {
+    const month = Number(isoDate.split('-')[1]);
+    if (!Number.isInteger(month) || month < 1 || month > 12) return target.shift;
+    return getShiftForMonth(target, month);
+  };
+
+  const getPeriodShiftForDate = (p: VacationPeriod, isoDate: string): 'MANHA' | 'TARDE' => {
+    const c = colabByNumber.get(p.mecanographicNumber);
+    return c ? getShiftForDate(c, isoDate) : p.shift;
+  };
+
+  // Períodos de outros colaboradores em 2027
+  const otherCollaboratorPeriods = useMemo(
+    () => overview.periods.filter(p => p.mecanographicNumber !== collaborator.mecanographicNumber),
+    [overview.periods, collaborator.mecanographicNumber]
+  );
+
+  // Avaliar disponibilidade de cada quinzena para este colaborador e turno (respeitando trocas temporárias mensais)
   // Nota: se um colaborador da quinzena anterior escolheu 11 dias e o último dia entrou
   // no início desta quinzena, esta quinzena NÃO fica bloqueada — começa no dia útil livre seguinte.
   const quinzenaOptions = useMemo(() => {
-    const blockingPeriods = [...sameShiftPeriods, ...otherOwnPeriods];
     return overview.quinzenas.map(q => {
-      const shiftConflict = sameShiftPeriods.find(p => doesPeriodOccupyQuinzena(p, q));
+      const colabShiftForQ = getShiftForMonth(collaborator, q.month);
+      const sameShiftForQ = otherCollaboratorPeriods.filter(
+        p => getPeriodShiftForMonth(p, q.month) === colabShiftForQ
+      );
+      const blockingPeriods = [...sameShiftForQ, ...otherOwnPeriods];
+      const shiftConflict = sameShiftForQ.find(p => doesPeriodOccupyQuinzena(p, q));
       const ownConflict = otherOwnPeriods.find(p => doesPeriodOccupyQuinzena(p, q));
       const summerBlocked = q.isSummer && effectiveHasSummer;
 
@@ -218,7 +248,7 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
         hasSpillover,
       };
     });
-  }, [overview.quinzenas, sameShiftPeriods, otherOwnPeriods, effectiveHasSummer]);
+  }, [overview.quinzenas, collaborator, otherCollaboratorPeriods, otherOwnPeriods, effectiveHasSummer, colabByNumber]);
 
   // Inicializar seleção ao mudar fase, colaborador ou período em edição
   useEffect(() => {
@@ -277,7 +307,12 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
         const isEaster =
           d >= overview.easterBlockedRange.startDate && d <= overview.easterBlockedRange.endDate;
         const isSummer = d >= '2027-06-01' && d <= '2027-09-30';
-        const hasShiftConflict = sameShiftPeriods.some(p => d >= p.startDate && d <= p.endDate);
+        const hasShiftConflict = otherCollaboratorPeriods.some(
+          p =>
+            d >= p.startDate &&
+            d <= p.endDate &&
+            getPeriodShiftForDate(p, d) === getShiftForDate(collaborator, d)
+        );
         const hasOwnConflict = otherOwnPeriods.some(p => d >= p.startDate && d <= p.endDate);
         if (
           !isEaster &&
@@ -396,9 +431,28 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
       };
     }
 
-    const shiftConflict = sameShiftPeriods.find(p => p.startDate <= last && p.endDate >= first);
+    let shiftConflict: VacationPeriod | undefined;
+    let conflictShift: 'MANHA' | 'TARDE' = collaborator.shift;
+    for (const p of otherCollaboratorPeriods) {
+      if (p.startDate > last || p.endDate < first) continue;
+      const overlapStart = p.startDate > first ? p.startDate : first;
+      const overlapEnd = p.endDate < last ? p.endDate : last;
+      let cur = overlapStart;
+      let safety = 0;
+      while (cur <= overlapEnd && safety < 60) {
+        safety += 1;
+        const myShift = getShiftForDate(collaborator, cur);
+        if (getPeriodShiftForDate(p, cur) === myShift) {
+          shiftConflict = p;
+          conflictShift = myShift;
+          break;
+        }
+        cur = addDaysIso(cur, 1);
+      }
+      if (shiftConflict) break;
+    }
     if (shiftConflict) {
-      const shiftLabel = collaborator.shift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde';
+      const shiftLabel = conflictShift === 'MANHA' ? 'Turno da Manhã' : 'Turno da Tarde';
       return {
         valid: false,
         error: `Conflito no ${shiftLabel}: ${shiftConflict.collaboratorName} já tem férias marcadas de ${formatDateShort(shiftConflict.startDate)} a ${formatDateShort(shiftConflict.endDate)}.`,
@@ -418,7 +472,7 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
     startDate,
     requestedDays,
     effectiveRemainingDays,
-    collaborator.entitledDays,
+    collaborator,
     phase.phase,
     selectedQuinzena,
     overview.easterBlockedRange,
@@ -426,8 +480,8 @@ export const VacationBookingModal: React.FC<VacationBookingModalProps> = ({
     restDaySet,
     effectiveHasSummer,
     otherOwnPeriods,
-    collaborator.shift,
-    sameShiftPeriods,
+    otherCollaboratorPeriods,
+    colabByNumber,
   ]);
 
   const handleSelectQuinzena = (qId: string) => {
