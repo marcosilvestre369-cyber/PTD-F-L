@@ -21,10 +21,6 @@ import {
   TaskAbortedError,
 } from './server/taskLimiter.ts';
 import type { Collaborator, Role } from './src/types/index.ts';
-import {
-  parseGestorDataREventPayload,
-  verifyTimingSafeSecret,
-} from './server/gestorDataRIntegration.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,10 +54,30 @@ function determinePort(): number {
 
 const PORT = determinePort();
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+// Cabeçalhos de segurança HTTP (sem X-Frame-Options para manter compatibilidade com pré-visualização em iframe)
+app.use((req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'private, no-store');
+  }
+  next();
+});
+
+// Limite de payload restrito por defeito (2 MB); apenas rotas de fotos PDE e importações de ficheiros aceitam até 20 MB
+const largeBodyJson = express.json({ limit: '20mb' });
+const defaultBodyJson = express.json({ limit: '2mb' });
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path.startsWith('/api/pdes') || req.path.startsWith('/api/imports')) {
+    return largeBodyJson(req, res, next);
+  }
+  return defaultBodyJson(req, res, next);
+});
+app.use(express.urlencoded({ limit: '2mb', extended: true }));
 
 // Compressão HTTP nativa (gzip/brotli) para respostas JSON, JS, CSS e HTML (reduz 75-80% do tráfego no arranque)
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -96,8 +112,50 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Token/Session store simples no servidor
+// Token/Session store em memória com limpeza periódica de sessões expiradas
 const sessions = new Map<string, { collaborator: Collaborator; expiresAt: number }>();
+const MAX_ACTIVE_SESSIONS = 2000;
+
+const sessionSweepTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [tok, entry] of sessions.entries()) {
+    if (now > entry.expiresAt) {
+      sessions.delete(tok);
+    }
+  }
+}, 15 * 60 * 1000);
+if (typeof (sessionSweepTimer as any).unref === 'function') {
+  (sessionSweepTimer as any).unref();
+}
+
+// Proteção contra força bruta no login (máx. 20 tentativas por IP em 15 minutos)
+const loginAttempts = new Map<string, number[]>();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 20;
+
+function loginRateLimiter(req: Request, res: Response, next: NextFunction) {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const recent = (loginAttempts.get(ip) || []).filter(ts => now - ts < LOGIN_WINDOW_MS);
+  if (recent.length >= LOGIN_MAX_ATTEMPTS) {
+    const oldest = recent[0];
+    const retryAfterSec = Math.max(1, Math.ceil((LOGIN_WINDOW_MS - (now - oldest)) / 1000));
+    res.setHeader('Retry-After', String(retryAfterSec));
+    return res.status(429).json({
+      error: 'Demasiadas tentativas de acesso. Aguarde alguns minutos antes de tentar novamente.',
+    });
+  }
+  recent.push(now);
+  loginAttempts.set(ip, recent);
+  if (loginAttempts.size > 5000) {
+    for (const [key, list] of loginAttempts.entries()) {
+      if (list.every(ts => now - ts >= LOGIN_WINDOW_MS)) {
+        loginAttempts.delete(key);
+      }
+    }
+  }
+  next();
+}
 
 function generateToken(): string {
   return `sess_${crypto.randomBytes(24).toString('hex')}`;
@@ -134,13 +192,6 @@ function authenticateToken(req: AuthenticatedRequest, res: Response, next: NextF
   }
 
   req.user = freshUser;
-  if (freshUser.role === 'COLABORADOR') {
-    storage
-      .autoMarkPrincipalTaskOnAccess(freshUser)
-      .catch(err => console.warn('[PrincipalAutoMark] Erro ao assinalar tarefa principal:', err))
-      .finally(() => next());
-    return;
-  }
   next();
 }
 
@@ -185,19 +236,12 @@ function limited(
 
 // ---------------- API ROUTES ----------------
 
-// 0. Health Check (Hostinger / Cloud monitoring)
+// 0. Health Check (sem expor identificadores internos de infraestrutura)
 app.get('/api/health', (_req: Request, res: Response) => {
   const fb = getFirebaseConfigInfo();
   return res.json({
     status: 'ok',
-    env: process.env.NODE_ENV || 'development',
-    concurrency: getLimiterStats(),
-    database: {
-      provider: 'Firebase Firestore',
-      connected: fb.connected,
-      projectId: fb.projectId,
-      databaseId: fb.databaseId,
-    },
+    databaseConnected: fb.connected,
     timestamp: new Date().toISOString(),
   });
 });
@@ -213,13 +257,16 @@ app.use('/api', async (_req: Request, _res: Response, next: NextFunction) => {
 });
 
 // 1. Autenticação e Acessos
-app.post('/api/auth/login', async (req: Request, res: Response) => {
-  const { mecanographicNumber } = req.body;
+app.post('/api/auth/login', loginRateLimiter, async (req: Request, res: Response) => {
+  const { mecanographicNumber } = req.body || {};
   if (!mecanographicNumber || !mecanographicNumber.toString().trim()) {
     return res.status(400).json({ error: 'Número mecanográfico obrigatório.' });
   }
 
   const num = mecanographicNumber.toString().trim();
+  if (num.length > 32) {
+    return res.status(400).json({ error: 'Número mecanográfico inválido.' });
+  }
   const colab = storage.getCollaboratorByNumber(num);
   if (!colab) {
     return res.status(404).json({ error: 'Número mecanográfico não reconhecido na secção.' });
@@ -236,50 +283,13 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
   }
 
   storage.registerSuccessfulLogin(colab.mecanographicNumber);
-  if (colab.role === 'COLABORADOR') {
-    try {
-      await storage.autoMarkPrincipalTaskOnAccess(colab);
-    } catch (err) {
-      console.warn('[PrincipalAutoMark] Erro no login:', err);
-    }
-  }
 
+  if (sessions.size >= MAX_ACTIVE_SESSIONS) {
+    const oldestKey = sessions.keys().next().value;
+    if (oldestKey) sessions.delete(oldestKey);
+  }
   const token = generateToken();
   const expiresAt = Date.now() + 24 * 60 * 60 * 1000; // 24 horas
-  sessions.set(token, { collaborator: colab, expiresAt });
-
-  return res.json({
-    token,
-    user: colab,
-    availableDates: storage.getAvailableDates(colab),
-  });
-});
-
-// Acesso de demonstração rápida (autorizado pelo PRP para testes)
-app.post('/api/auth/quick-switch', async (req: Request, res: Response) => {
-  const { mecanographicNumber } = req.body;
-  if (!mecanographicNumber) {
-    return res.status(400).json({ error: 'Número mecanográfico obrigatório.' });
-  }
-
-  const colab = storage.getCollaboratorByNumber(mecanographicNumber);
-  if (!colab) {
-    return res.status(404).json({ error: 'Colaborador não encontrado.' });
-  }
-  if (colab.status === 'DESATIVADO') {
-    return res.status(403).json({ error: 'Colaborador desativado.' });
-  }
-
-  if (colab.role === 'COLABORADOR') {
-    try {
-      await storage.autoMarkPrincipalTaskOnAccess(colab);
-    } catch (err) {
-      console.warn('[PrincipalAutoMark] Erro no quick-switch:', err);
-    }
-  }
-
-  const token = generateToken();
-  const expiresAt = Date.now() + 12 * 60 * 60 * 1000;
   sessions.set(token, { collaborator: colab, expiresAt });
 
   return res.json({
@@ -415,7 +425,7 @@ app.post('/api/weeks/add-next', authenticateToken, requireRole(['ADMIN']), limit
   });
 }, { timeoutMs: HEAVY_TASK_TIMEOUT_MS, label: 'weeks:add-next' }));
 
-// 3. Tarefas do dia e Desempenho/Pontuação Anual (servidos diretamente da RAM com sincronização inteligente do Gestor de Data R)
+// 3. Tarefas do dia e Desempenho/Pontuação Anual (servidos diretamente da RAM)
 app.get('/api/tasks', authenticateToken, limited(async (req, res) => {
   const { date, collaboratorNumber } = req.query as { date?: string; collaboratorNumber?: string };
   const user = req.user!;
@@ -423,12 +433,18 @@ app.get('/api/tasks', authenticateToken, limited(async (req, res) => {
 
   if (!canViewAll && date && !storage.isDateVisibleForCollaborator(date)) {
     return res.status(403).json({
-      error: 'Acesso restrito: colaboradores apenas podem consultar tarefas da semana a decorrer (e da semana anterior nas primeiras 3 horas da nova semana).',
+      error: 'Acesso restrito: os colaboradores apenas podem consultar tarefas do próprio dia ou do dia anterior.',
     });
   }
 
-  const effectiveDate = date || getLisbonDateTimeParts().dateStr;
-  await storage.maybeTriggerGestorDataRSyncForDate(effectiveDate, { allowBriefWaitOnFirstSync: true });
+  // Ao entrar no menu Tarefas, assinalar automaticamente a Tarefa Principal do colaborador
+  if (user.role === 'COLABORADOR') {
+    try {
+      await storage.autoMarkPrincipalTaskOnAccess(user);
+    } catch (err) {
+      console.warn('[PrincipalAutoMark] Erro ao assinalar tarefa principal no menu Tarefas:', err);
+    }
+  }
 
   const targetNumber = canViewAll && collaboratorNumber ? collaboratorNumber : user.mecanographicNumber;
 
@@ -448,11 +464,9 @@ app.get('/api/tasks/performance', authenticateToken, limited((req, res) => {
 
   if (!canViewAll && date && !storage.isDateVisibleForCollaborator(date)) {
     return res.status(403).json({
-      error: 'Acesso restrito: colaboradores apenas podem consultar a semana a decorrer (e a anterior nas primeiras 3 horas da nova semana).',
+      error: 'Acesso restrito: os colaboradores apenas podem consultar o próprio dia ou o dia anterior.',
     });
   }
-
-  void storage.maybeTriggerGestorDataRSyncForDate(effectiveDate);
 
   const targetNumber = canViewAll
     ? (collaboratorNumber && collaboratorNumber !== 'TODOS' ? collaboratorNumber : undefined)
@@ -462,7 +476,7 @@ app.get('/api/tasks/performance', authenticateToken, limited((req, res) => {
   return res.json(perf);
 }, { label: 'tasks:performance' }));
 
-// Endpoint combinado para acelerar o carregamento inicial da aba Tarefas (1 pedido em vez de 4-5)
+// Endpoint combinado para acelerar o carregamento inicial do menu Tarefas (1 pedido em vez de 4-5)
 app.get('/api/tasks/bootstrap', authenticateToken, limited(async (req, res) => {
   const { date, collaboratorNumber, includeCollaborators } = req.query as {
     date?: string;
@@ -475,11 +489,18 @@ app.get('/api/tasks/bootstrap', authenticateToken, limited(async (req, res) => {
 
   if (!canViewAll && date && !storage.isDateVisibleForCollaborator(date)) {
     return res.status(403).json({
-      error: 'Acesso restrito: colaboradores apenas podem consultar tarefas da semana a decorrer (e da semana anterior nas primeiras 3 horas da nova semana).',
+      error: 'Acesso restrito: os colaboradores apenas podem consultar tarefas do próprio dia ou do dia anterior.',
     });
   }
 
-  await storage.maybeTriggerGestorDataRSyncForDate(effectiveDate, { allowBriefWaitOnFirstSync: true });
+  // Ao entrar no menu Tarefas, assinalar automaticamente a Tarefa Principal do colaborador
+  if (user.role === 'COLABORADOR') {
+    try {
+      await storage.autoMarkPrincipalTaskOnAccess(user);
+    } catch (err) {
+      console.warn('[PrincipalAutoMark] Erro ao assinalar tarefa principal no menu Tarefas:', err);
+    }
+  }
 
   const isViewingAll = canViewAll && (!collaboratorNumber || collaboratorNumber === 'TODOS');
   const targetNumber = isViewingAll
@@ -528,17 +549,6 @@ app.post('/api/tasks/additional', authenticateToken, requireRole(['ADMIN', 'ADMI
   }
   return res.status(201).json(result.task);
 }, { label: 'tasks:create-additional' }));
-
-app.post('/api/tasks/sync-gestor-data-r', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited(async (req, res) => {
-  const requestedDate =
-    typeof req.body?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.date)
-      ? req.body.date
-      : getLisbonDateTimeParts().dateStr;
-  const result = await storage.recoverGestorDataREventsForDate(requestedDate, {
-    allowHistoricalRecovery: true,
-  });
-  return res.json(result);
-}, { label: 'tasks:sync-gestor-data-r' }));
 
 app.patch('/api/tasks/:id/status', authenticateToken, limited(async (req, res) => {
   const { status, observation } = req.body;
@@ -599,7 +609,9 @@ app.get('/api/meals', authenticateToken, limited((req, res) => {
   const user = req.user!;
   const canViewAll = user.role === 'ADMIN' || user.role === 'ADMIN_2';
   if (!canViewAll && !storage.isDateVisibleForCollaborator(date)) {
-    return res.status(403).json({ error: 'Data fora da janela semanal visível para colaboradores.' });
+    return res.status(403).json({
+      error: 'Acesso restrito: os colaboradores apenas podem consultar o próprio dia ou o dia anterior.',
+    });
   }
 
   const targetNumber = canViewAll && collaboratorNumber ? collaboratorNumber : user.mecanographicNumber;
@@ -618,7 +630,9 @@ app.get('/api/shifts/status', authenticateToken, limited((req, res) => {
   const user = req.user!;
   const canViewAll = user.role === 'ADMIN' || user.role === 'ADMIN_2';
   if (!canViewAll && !storage.isDateVisibleForCollaborator(date)) {
-    return res.status(403).json({ error: 'Data fora da janela semanal visível para colaboradores.' });
+    return res.status(403).json({
+      error: 'Acesso restrito: os colaboradores apenas podem consultar o próprio dia ou o dia anterior.',
+    });
   }
 
   const targetNumber = canViewAll && collaboratorNumber ? collaboratorNumber : user.mecanographicNumber;
@@ -635,7 +649,9 @@ app.get('/api/shifts/all', authenticateToken, limited((req, res) => {
 
   const canViewAll = req.user!.role === 'ADMIN' || req.user!.role === 'ADMIN_2';
   if (!canViewAll && !storage.isDateVisibleForCollaborator(date)) {
-    return res.status(403).json({ error: 'Data fora da janela semanal visível para colaboradores.' });
+    return res.status(403).json({
+      error: 'Acesso restrito: os colaboradores apenas podem consultar o próprio dia ou o dia anterior.',
+    });
   }
 
   const list = storage.getAllShiftsForDate(date);
@@ -1143,50 +1159,7 @@ app.get('/api/templates/schedule', authenticateToken, requireRole(['ADMIN']), li
   return res.send(fileBuffer);
 }, { timeoutMs: 30_000, label: 'templates:schedule' }));
 
-// 13. Vendas de Dezembro 2026 (Admin/Admin 2) & Pop-up Diário de Vendas (Colaboradores)
-app.get('/api/sales/dashboard', authenticateToken, requireRole(['ADMIN', 'ADMIN_2']), limited((_req, res) => {
-  return res.json(storage.getSalesDashboard());
-}, { label: 'sales:dashboard' }));
-
-app.post('/api/sales/daily', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
-  const { date, amount } = req.body as { date?: string; amount?: number | string };
-  const result = await storage.upsertDailySalesEntry(date || '', amount, req.user!);
-  if (!result.success) {
-    return res.status(400).json({ error: result.error });
-  }
-  return res.json({
-    success: true,
-    entry: result.entry,
-    dashboard: result.dashboard,
-  });
-}, { label: 'sales:upsert' }));
-
-app.delete('/api/sales/daily/:date', authenticateToken, requireRole(['ADMIN']), limited(async (req, res) => {
-  const result = await storage.deleteDailySalesEntry(req.params.date, req.user!);
-  if (!result.success) {
-    return res.status(400).json({ error: result.error });
-  }
-  return res.json({
-    success: true,
-    dashboard: result.dashboard,
-  });
-}, { label: 'sales:delete' }));
-
-app.get('/api/sales/popup', authenticateToken, limited((req, res) => {
-  const preview =
-    req.query.preview === 'true' &&
-    (req.user!.role === 'ADMIN' || req.user!.role === 'ADMIN_2');
-  const includeLatest = req.query.latest === 'true';
-  return res.json(storage.getSalesPopupForUser(req.user!, preview, includeLatest));
-}, { label: 'sales:popup' }));
-
-app.post('/api/sales/popup/ack', authenticateToken, limited(async (req, res) => {
-  const { saleDate, saleUpdatedAt } = req.body as { saleDate?: string; saleUpdatedAt?: string };
-  const result = await storage.acknowledgeSalesPopup(req.user!, saleDate || '', saleUpdatedAt || '');
-  return res.json(result);
-}, { label: 'sales:popup-ack' }));
-
-// 14. Férias 2027 (Mapa, Fases, Marcação, Direitos e Pop-up Diário)
+// 13. Férias 2027 (Mapa, Fases, Marcação, Direitos e Pop-up Diário)
 app.get('/api/vacations/overview', authenticateToken, limited((req, res) => {
   if (req.user!.role === 'GESTOR_STOCKS_PDE') {
     return res.status(403).json({ error: 'Sem permissão para aceder ao mapa de férias.' });
@@ -1360,104 +1333,112 @@ app.patch('/api/chf-vacations/members/:memberId', authenticateToken, requireRole
   return res.json(result);
 }, { label: 'chf-vacations:update-member' }));
 
-// 16. Integração Automática: Gestor de Data R (Webhook autenticado por segredo partilhado)
-function getGestorDataRAllowedOrigins(): Set<string> {
-  const raw = process.env.GESTOR_DATA_R_ALLOWED_ORIGINS || '';
-  const origins = raw
-    .split(',')
-    .map(origin => origin.trim())
-    .filter(origin => origin.length > 0 && origin !== '*');
-  return new Set(origins);
-}
-
-function gestorDataRCors(req: Request, res: Response, next: NextFunction) {
-  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-  const allowedOrigins = getGestorDataRAllowedOrigins();
-  if (origin && allowedOrigins.has(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Integration-Secret');
-  }
-  if (req.method === 'OPTIONS') {
-    return res.status(204).end();
-  }
-  next();
-}
-
-function cleanIntegrationEnvValue(value: string | undefined): string {
-  if (!value) return '';
-  return value.trim().replace(/^['"]+|['"]+$/g, '').trim();
-}
-
-function authenticateGestorDataR(req: Request, res: Response, next: NextFunction) {
-  const configuredSecret = cleanIntegrationEnvValue(process.env.GESTOR_DATA_R_WEBHOOK_SECRET);
-  if (!configuredSecret) {
-    console.warn('[GestorDataR] Pedido webhook recebido, mas GESTOR_DATA_R_WEBHOOK_SECRET não está configurado.');
-    return res.status(503).json({
-      error:
-        'Integração Gestor de Data R não configurada no servidor (defina GESTOR_DATA_R_WEBHOOK_SECRET nas variáveis de ambiente).',
-    });
-  }
-
-  const headerSecret =
-    typeof req.headers['x-integration-secret'] === 'string'
-      ? req.headers['x-integration-secret'].trim()
-      : '';
-  const authHeader =
-    typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
-  const bearerSecret = authHeader.startsWith('Bearer ')
-    ? authHeader.slice('Bearer '.length).trim()
-    : '';
-  const providedSecret = headerSecret || bearerSecret;
-
-  if (!verifyTimingSafeSecret(configuredSecret, providedSecret)) {
-    console.warn('[GestorDataR] Pedido webhook rejeitado (401): segredo inválido ou ausente.');
-    return res.status(401).json({ error: 'Segredo de integração inválido ou em falta.' });
-  }
-
-  next();
-}
-
-app.use('/api/integrations/gestor-data-r', gestorDataRCors);
+// 15b. Gestor de Datas R & Pastas FS (Acesso para Colaboradores, Admin e Admin 2)
+const R_ITEMS_ALLOWED_ROLES: Array<'ADMIN' | 'ADMIN_2' | 'COLABORADOR'> = [
+  'ADMIN',
+  'ADMIN_2',
+  'COLABORADOR',
+];
 
 app.get(
-  '/api/integrations/gestor-data-r/status',
-  authenticateGestorDataR,
+  '/api/r-items',
+  authenticateToken,
+  requireRole(R_ITEMS_ALLOWED_ROLES),
   limited((_req, res) => {
-    const lisbon = getLisbonDateTimeParts();
-    return res.json({
-      ok: true,
-      integration: 'gestor-data-r',
-      lisbonDate: lisbon.dateStr,
-      supportedEvents: ['ADD_DATE', 'TREAT_R'],
-    });
-  }, { label: 'integration:gestor-data-r:status' })
+    return res.json(storage.getRItems());
+  }, { label: 'r-items:list' })
 );
 
 app.post(
-  '/api/integrations/gestor-data-r/events',
-  authenticateGestorDataR,
+  '/api/r-items',
+  authenticateToken,
+  requireRole(R_ITEMS_ALLOWED_ROLES),
   limited(async (req, res) => {
-    const parsed = parseGestorDataREventPayload(req.body);
-    if (!parsed.ok) {
-      console.warn(`[GestorDataR] Payload webhook inválido (400): ${parsed.error}`);
-      return res.status(400).json({ error: parsed.error });
-    }
-
-    const result = await storage.applyGestorDataREvent(parsed.data);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const result = await storage.createRItem(
+      {
+        mode: body.mode === 'pastas_fs' ? 'pastas_fs' : 'standard',
+        articleId: typeof body.articleId === 'string' ? body.articleId : undefined,
+        productCode: typeof body.productCode === 'string' ? body.productCode : undefined,
+        productName: typeof body.productName === 'string' ? body.productName : undefined,
+        rDate: typeof body.rDate === 'string' ? body.rDate : undefined,
+        productionDate: typeof body.productionDate === 'string' ? body.productionDate : undefined,
+        quantity: Number(body.quantity),
+        location: body.location === 'armazem' ? 'armazem' : 'loja',
+        subLocation: typeof body.subLocation === 'string' ? body.subLocation : undefined,
+        notes: typeof body.notes === 'string' ? body.notes : undefined,
+      },
+      req.user!
+    );
     if (!result.success) {
-      console.warn(
-        `[GestorDataR] Evento webhook não aplicado (${result.statusCode || 400}): ${result.error}`
-      );
       return res.status(result.statusCode || 400).json({ error: result.error });
     }
+    return res.status(201).json(result);
+  }, { label: 'r-items:create' })
+);
 
-    console.log(
-      `[GestorDataR] Webhook ${parsed.data.event} (${result.date}): ${result.updatedCount} atualizada(s), ${result.alreadyCompletedCount} já feita(s), ${result.matchingDayTasksCount} tarefa(s) alvo no dia.`
-    );
+app.post(
+  '/api/r-items/batch-treat',
+  authenticateToken,
+  requireRole(R_ITEMS_ALLOWED_ROLES),
+  limited(async (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const ids = Array.isArray(body.ids) ? body.ids.map(v => String(v)) : [];
+    const status = body.status === 'nao_encontrado' ? 'nao_encontrado' : 'tratado';
+    const depreciatedMode = body.depreciatedMode === 'zero' ? 'zero' : 'full';
+    const result = await storage.batchTreatRItems(ids, { status, depreciatedMode }, req.user!);
+    if (!result.success) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
     return res.json(result);
-  }, { label: 'integration:gestor-data-r:events' })
+  }, { label: 'r-items:batch-treat' })
+);
+
+app.patch(
+  '/api/r-items/:id/treat',
+  authenticateToken,
+  requireRole(R_ITEMS_ALLOWED_ROLES),
+  limited(async (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const status = body.status === 'nao_encontrado' ? 'nao_encontrado' : 'tratado';
+    const depreciatedQuantity =
+      body.depreciatedQuantity === undefined ? undefined : Number(body.depreciatedQuantity);
+    const result = await storage.treatRItem(
+      req.params.id,
+      { status, depreciatedQuantity },
+      req.user!
+    );
+    if (!result.success) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json(result);
+  }, { label: 'r-items:treat' })
+);
+
+app.patch(
+  '/api/r-items/:id/restore',
+  authenticateToken,
+  requireRole(R_ITEMS_ALLOWED_ROLES),
+  limited(async (req, res) => {
+    const result = await storage.restoreRItem(req.params.id, req.user!);
+    if (!result.success) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json(result);
+  }, { label: 'r-items:restore' })
+);
+
+app.delete(
+  '/api/r-items/:id',
+  authenticateToken,
+  requireRole(R_ITEMS_ALLOWED_ROLES),
+  limited(async (req, res) => {
+    const result = await storage.deleteRItem(req.params.id, req.user!);
+    if (!result.success) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json(result);
+  }, { label: 'r-items:delete' })
 );
 
 // Gestão centralizada de erros da API (timeouts, fila cheia, erros inesperados)
@@ -1474,7 +1455,12 @@ app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction
   if (err instanceof TaskAbortedError) {
     return;
   }
-  const message = err instanceof Error ? err.message : 'Erro interno do servidor.';
+  const message =
+    process.env.NODE_ENV === 'production'
+      ? 'Erro interno do servidor.'
+      : err instanceof Error
+      ? err.message
+      : 'Erro interno do servidor.';
   console.error('[API] Erro não tratado:', err);
   return res.status(500).json({ error: message });
 });

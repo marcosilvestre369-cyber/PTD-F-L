@@ -79,8 +79,8 @@ service cloud.firestore {
       allow write: if true;
     }
 
-    // Eventos de Integração (Gestor de Data R)
-    match /gestor_data_r_events/{eventId} {
+    // Registos de Validades e Pastas Frutos Secos
+    match /items/{itemId} {
       allow read: if true;
       allow write: if true;
     }

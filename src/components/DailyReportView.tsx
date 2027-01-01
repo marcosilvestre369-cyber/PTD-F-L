@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
-import { DailyReportSummary, Collaborator, ReportScope, ReportPeriod } from '../types/index.ts';
+import React, { useState, useEffect, useCallback } from 'react';
+import { DailyReportSummary, Collaborator, ReportScope, ReportPeriod, RItem } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { formatDatePt, isDateInPast } from '../utils/date.ts';
 import { exportDailyReportPdf, exportSinglePdeA4Pdf } from '../utils/pdfExport.ts';
-import { PtdBoardIcon } from './MainMenuView.tsx';
+import { getLisbonTodayIso } from '../utils/rItemsUtils.ts';
+import { StatsRTab } from './gestorR/StatsRTab.tsx';
 import {
   Download,
   ShoppingBasket,
@@ -17,8 +18,11 @@ import {
   Camera,
   Printer,
   Calendar,
+  CalendarClock,
+  ClipboardList,
   ChevronLeft,
   ChevronRight,
+  RefreshCw,
 } from 'lucide-react';
 
 interface DailyReportViewProps {
@@ -61,9 +65,11 @@ function formatIpCell(val: number | null | undefined): string {
   return normalized.toFixed(2).replace('.', ',');
 }
 
-export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }) => {
-  // 1- Opção de escolher entre 4 tipos de relatório em 3 períodos temporais
-  const [reportScope, setReportScope] = useState<ReportScope>('TODOS');
+type ReportViewScope = ReportScope | 'VALIDADES';
+
+export const DailyReportView: React.FC<DailyReportViewProps> = ({ currentUser, selectedDate }) => {
+  // Opção de escolher entre 5 tipos de relatório (incluindo Análise de Validades)
+  const [reportScope, setReportScope] = useState<ReportViewScope>('TODOS');
   const [reportPeriod, setReportPeriod] = useState<ReportPeriod>('DIA');
 
   // Seletores de data de acordo com o período
@@ -74,6 +80,12 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
   const [report, setReport] = useState<DailyReportSummary | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Estado dedicado para Análise de Validades
+  const [rItems, setRItems] = useState<RItem[]>([]);
+  const [rTodayLisbon, setRTodayLisbon] = useState<string>(getLisbonTodayIso());
+  const [isLoadingValidades, setIsLoadingValidades] = useState(false);
+  const [validadesError, setValidadesError] = useState<string | null>(null);
 
   // Filtros locais do relatório
   const [searchQuery, setSearchQuery] = useState('');
@@ -104,7 +116,25 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
       ? monthDate
       : yearDate;
 
+  const loadValidadesData = useCallback(async (signal?: AbortSignal) => {
+    setIsLoadingValidades(true);
+    setValidadesError(null);
+    try {
+      const res = await api.getRItems(signal);
+      setRItems(res.items || []);
+      setRTodayLisbon(res.todayLisbon || getLisbonTodayIso());
+    } catch (err: any) {
+      if (api.isAbortError(err)) return;
+      setValidadesError(err?.message || 'Erro ao carregar dados de Validades.');
+    } finally {
+      if (!signal?.aborted) {
+        setIsLoadingValidades(false);
+      }
+    }
+  }, []);
+
   const loadReport = async (signal?: AbortSignal) => {
+    if (reportScope === 'VALIDADES') return;
     setIsLoading(true);
     setError(null);
     try {
@@ -132,9 +162,13 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
 
   useEffect(() => {
     const controller = new AbortController();
-    loadReport(controller.signal);
+    if (reportScope === 'VALIDADES') {
+      void loadValidadesData(controller.signal);
+    } else {
+      void loadReport(controller.signal);
+    }
     return () => controller.abort();
-  }, [effectiveDate, reportPeriod, reportScope, debouncedSearchQuery, typeFilter, statusFilter]);
+  }, [effectiveDate, reportPeriod, reportScope, debouncedSearchQuery, typeFilter, statusFilter, loadValidadesData]);
 
   const handleExportPdf = () => {
     if (!report) return;
@@ -159,24 +193,25 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
           </span>
         </div>
         <p className="text-xs text-on-surface-muted mt-1">
-          Consulta consolidada e exportação em PDF de Stocks, PDE e Tarefas.
+          Consulta consolidada e exportação de Stocks, PDE, Tarefas e Análise de Validades.
         </p>
       </div>
 
       {/* 1. SELEÇÃO DE TIPO DE RELATÓRIO E PERÍODO TEMPORAL */}
-      <div className="bg-surface-card/90 backdrop-blur-md rounded-2xl border border-line p-3 sm:p-4 shadow-2xs space-y-3">
-        {/* Linha 1: 4 Tipos de Relatório */}
-        <div className="space-y-1.5">
+      <div className="bg-surface-card rounded-2xl border border-line p-3.5 sm:p-4 shadow-xs space-y-3">
+        {/* Linha 1: 5 Tipos de Relatório */}
+        <div className="space-y-2">
           <span className="block text-[11px] font-bold text-on-surface-muted uppercase tracking-wider">
             Tipo de Relatório
           </span>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
             {(
               [
                 { id: 'TODOS', label: 'Todos (Consolidado)', icon: BarChart3 },
                 { id: 'STOCKS', label: 'Stocks (Excesso/Reforço)', icon: ShoppingBasket },
                 { id: 'PDE', label: 'PDE', icon: Apple },
-                { id: 'TAREFAS', label: 'Tarefas (Desempenho)', icon: PtdBoardIcon },
+                { id: 'TAREFAS', label: 'Tarefas (Desempenho)', icon: ClipboardList },
+                { id: 'VALIDADES', label: 'Análise de Validades', icon: CalendarClock },
               ] as const
             ).map(opt => {
               const Icon = opt.icon;
@@ -200,7 +235,8 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
           </div>
         </div>
 
-        {/* Linha 2: 4 Períodos Temporais + Seletor de Data */}
+        {/* Linha 2: 4 Períodos Temporais + Seletor de Data (apenas para relatórios operacionais padrão) */}
+        {reportScope !== 'VALIDADES' && (
         <div className="pt-2 border-t border-line-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-bold text-on-surface-muted uppercase tracking-wider mr-1">
@@ -300,10 +336,40 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
             </button>
           </div>
         </div>
+        )}
       </div>
 
+      {/* Vista dedicada: Análise de Validades */}
+      {reportScope === 'VALIDADES' ? (
+        isLoadingValidades ? (
+          <div className="py-16 flex flex-col items-center justify-center gap-3 text-on-surface-muted">
+            <div className="w-6 h-6 rounded-full border-2 border-line border-t-primary animate-spin" />
+            <span className="text-sm font-medium">A carregar Análise de Validades...</span>
+          </div>
+        ) : validadesError ? (
+          <div className="bg-surface-card rounded-2xl border border-danger-border p-6 text-center space-y-3">
+            <p className="text-sm font-semibold text-danger-ink">{validadesError}</p>
+            <button
+              type="button"
+              onClick={() => void loadValidadesData()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary text-on-primary text-xs font-bold active:scale-95 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Tentar novamente
+            </button>
+          </div>
+        ) : (
+          <StatsRTab
+            currentUser={currentUser}
+            todayLisbon={rTodayLisbon}
+            items={rItems}
+            embeddedInReports
+          />
+        )
+      ) : (
+      <>
       {/* 2. BARRA DE PESQUISA E FILTROS */}
-      <div className="bg-surface-card/90 backdrop-blur-md rounded-2xl border border-line p-3 sm:p-4 shadow-2xs space-y-2.5">
+      <div className="bg-surface-card rounded-2xl border border-line p-3.5 sm:p-4 shadow-xs space-y-2.5">
         <div className="relative w-full">
           <Search className="w-4 h-4 text-on-surface-subtle absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
@@ -991,6 +1057,8 @@ export const DailyReportView: React.FC<DailyReportViewProps> = ({ selectedDate }
             </div>
           )}
         </>
+      )}
+      </>
       )}
     </div>
   );

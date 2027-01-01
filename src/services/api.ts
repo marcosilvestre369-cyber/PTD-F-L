@@ -19,9 +19,6 @@ import {
   ReportPeriod,
   InAppNotification,
   TaskPerformanceResponse,
-  DailySalesEntry,
-  SalesDashboardSummary,
-  SalesPopupResponse,
   ContractType,
   VacationShift,
   VacationPhaseNumber,
@@ -29,6 +26,10 @@ import {
   VacationOverviewResponse,
   VacationPopupResponse,
   ChfVacationOverviewResponse,
+  RItem,
+  RItemsResponse,
+  RItemCreateMode,
+  RItemLocation,
 } from '../types/index.ts';
 
 const TOKEN_KEY = 'prp_app_session_token';
@@ -663,54 +664,6 @@ export const api = {
     });
   },
 
-  // ---------------- Vendas de Dezembro & Pop-up Diário ----------------
-  async getSalesDashboard(signal?: AbortSignal): Promise<SalesDashboardSummary> {
-    return this.request<SalesDashboardSummary>('/api/sales/dashboard', {
-      dedupeKey: 'sales-dashboard',
-      signal,
-    });
-  },
-
-  async saveDailySales(
-    date: string,
-    amount: number | string
-  ): Promise<{ success: boolean; entry: DailySalesEntry; dashboard: SalesDashboardSummary }> {
-    return this.request<{ success: boolean; entry: DailySalesEntry; dashboard: SalesDashboardSummary }>(
-      '/api/sales/daily',
-      {
-        method: 'POST',
-        body: JSON.stringify({ date, amount }),
-      }
-    );
-  },
-
-  async deleteDailySales(date: string): Promise<{ success: boolean; dashboard: SalesDashboardSummary }> {
-    return this.request<{ success: boolean; dashboard: SalesDashboardSummary }>(
-      `/api/sales/daily/${encodeURIComponent(date)}`,
-      {
-        method: 'DELETE',
-      }
-    );
-  },
-
-  async getSalesPopup(preview = false, signal?: AbortSignal, latest = false): Promise<SalesPopupResponse> {
-    const params = new URLSearchParams();
-    if (preview) params.set('preview', 'true');
-    if (latest) params.set('latest', 'true');
-    const qs = params.toString();
-    return this.request<SalesPopupResponse>(`/api/sales/popup${qs ? `?${qs}` : ''}`, {
-      dedupeKey: preview ? 'sales-popup-preview' : latest ? 'sales-popup-latest' : 'sales-popup',
-      signal,
-    });
-  },
-
-  async acknowledgeSalesPopup(saleDate: string, saleUpdatedAt: string): Promise<{ success: boolean }> {
-    return this.request<{ success: boolean }>('/api/sales/popup/ack', {
-      method: 'POST',
-      body: JSON.stringify({ saleDate, saleUpdatedAt }),
-    });
-  },
-
   // ---------------- Férias 2027 ----------------
   async getVacationOverview(signal?: AbortSignal): Promise<VacationOverviewResponse> {
     return this.request<VacationOverviewResponse>('/api/vacations/overview', {
@@ -856,6 +809,72 @@ export const api = {
     return this.request(`/api/chf-vacations/members/${encodeURIComponent(memberId)}`, {
       method: 'PATCH',
       body: JSON.stringify({ entitledDays }),
+    });
+  },
+
+  // ---------------- Gestor de Datas R & Pastas FS ----------------
+  async getRItems(signal?: AbortSignal): Promise<RItemsResponse> {
+    return this.request<RItemsResponse>('/api/r-items', {
+      dedupeKey: 'r-items',
+      signal,
+    });
+  },
+
+  async createRItem(payload: {
+    mode: RItemCreateMode;
+    articleId?: string;
+    productCode?: string;
+    productName?: string;
+    rDate?: string;
+    productionDate?: string;
+    quantity: number;
+    location?: RItemLocation;
+    subLocation?: string;
+    notes?: string;
+  }): Promise<{ success: boolean; item: RItem }> {
+    return this.request<{ success: boolean; item: RItem }>('/api/r-items', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async treatRItem(
+    id: string,
+    payload: { status: 'tratado' | 'nao_encontrado'; depreciatedQuantity?: number }
+  ): Promise<{ success: boolean; item: RItem }> {
+    return this.request<{ success: boolean; item: RItem }>(
+      `/api/r-items/${encodeURIComponent(id)}/treat`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async batchTreatRItems(payload: {
+    ids: string[];
+    status: 'tratado' | 'nao_encontrado';
+    depreciatedMode?: 'full' | 'zero';
+  }): Promise<{ success: boolean; items: RItem[] }> {
+    return this.request<{ success: boolean; items: RItem[] }>('/api/r-items/batch-treat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async restoreRItem(id: string): Promise<{ success: boolean; item: RItem }> {
+    return this.request<{ success: boolean; item: RItem }>(
+      `/api/r-items/${encodeURIComponent(id)}/restore`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({}),
+      }
+    );
+  },
+
+  async deleteRItem(id: string): Promise<{ success: boolean }> {
+    return this.request<{ success: boolean }>(`/api/r-items/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     });
   },
 };

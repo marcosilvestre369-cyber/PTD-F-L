@@ -16,12 +16,14 @@ import {
   Sun,
   Moon,
   Sprout,
-  TrendingUp,
+  ClipboardList,
   Palmtree,
   Briefcase,
+  CalendarClock,
+  Nut,
 } from 'lucide-react';
 import brandIconImg from '../assets/images/fresh_produce_brand_icon_1796066674915.jpg';
-import { AppView, PtdBoardIcon } from './MainMenuView.tsx';
+import { AppView } from './MainMenuView.tsx';
 
 interface AvailableDate {
   date: string;
@@ -119,7 +121,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       if (!document.hidden) {
         fetchNotifications(false);
       }
-    }, 60_000);
+    }, 120_000);
 
     const handleVisibilityChange = () => {
       if (!document.hidden) {
@@ -240,13 +242,14 @@ export const Navbar: React.FC<NavbarProps> = ({
     Exclude<AppView, 'menu'>,
     { label: string; icon: React.ComponentType<{ className?: string }>; usesDate: boolean }
   > = {
-    tarefas: { label: 'Tarefas', icon: PtdBoardIcon, usesDate: true },
+    tarefas: { label: 'Tarefas', icon: ClipboardList, usesDate: true },
+    gestor_r: { label: 'Validades', icon: CalendarClock, usesDate: false },
+    pastas_fs: { label: 'Pastas Frutos Secos', icon: Nut, usesDate: false },
     stocks: { label: 'Stocks', icon: ShoppingBasket, usesDate: true },
     pde: { label: 'PDE', icon: Apple, usesDate: true },
-    relatorio: { label: 'Relatórios', icon: BarChart3, usesDate: true },
-    vendas: { label: 'Vendas', icon: TrendingUp, usesDate: false },
     ferias: { label: 'Férias', icon: Palmtree, usesDate: false },
     ferias_chf: { label: 'Férias CHF', icon: Briefcase, usesDate: false },
+    relatorio: { label: 'Relatórios', icon: BarChart3, usesDate: true },
     admin: { label: 'Definições', icon: Settings, usesDate: true },
   };
 
@@ -257,13 +260,13 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <>
-      <header className="sticky top-0 z-30 bg-surface-card/95 backdrop-blur-md border-b border-line max-w-full overflow-hidden">
+      <header className="sticky top-0 z-30 bg-surface-card/90 backdrop-blur-xl border-b border-line max-w-full overflow-hidden">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between gap-2 sm:gap-4 h-14">
+          <div className="flex items-center justify-between gap-2 sm:gap-4 h-15">
             {/* Esquerda: Marca no Menu Principal OU Botão Voltar ao Menu + Secção Ativa */}
             {isMenuView ? (
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-surface-container border border-line flex items-center justify-center overflow-hidden shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-surface-container border border-line flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
                   {!brandImgError ? (
                     <img
                       src={brandIconImg}
@@ -276,9 +279,14 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <Sprout className="w-5 h-5 text-primary" />
                   )}
                 </div>
-                <span className="text-sm sm:text-base font-bold text-on-surface tracking-tight whitespace-nowrap truncate">
-                  Frutas e Legumes
-                </span>
+                <div className="flex flex-col min-w-0 leading-tight">
+                  <span className="text-sm sm:text-[15px] font-bold text-on-surface tracking-tight whitespace-nowrap truncate">
+                    Frutas e Legumes
+                  </span>
+                  <span className="hidden sm:block text-[11px] text-on-surface-subtle truncate">
+                    Gestão Diária da Secção
+                  </span>
+                </div>
               </div>
             ) : (
               <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -485,7 +493,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                         ) : isPde ? (
                           <Apple className="w-4 h-4" />
                         ) : (
-                          <PtdBoardIcon className="w-4 h-4" />
+                          <ClipboardList className="w-4 h-4" />
                         )}
                       </div>
                       <div className="flex-1 min-w-0">

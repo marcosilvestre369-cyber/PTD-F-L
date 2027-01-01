@@ -23,10 +23,6 @@ import type {
   WeeklyTaskCompletion,
   CollaboratorIpScore,
   TaskPerformanceResponse,
-  DailySalesEntry,
-  SalesPopupAck,
-  SalesDashboardSummary,
-  SalesPopupResponse,
   IpTaskRecord,
   IpDayRecord,
   ContractType,
@@ -39,18 +35,30 @@ import type {
   VacationPopupResponse,
   ChfVacationRecord,
   ChfVacationOverviewResponse,
+  RItem,
+  RItemLocation,
+  RItemCreateMode,
 } from '../src/types/index.ts';
 import {
-  buildSalesDashboardSummary,
-  buildCollaboratorSalesPopupData,
-} from './salesData.ts';
+  PROTECTED_PASTAS_ARTICLES,
+  PROTECTED_PASTAS_IDS,
+  PROTECTED_PASTAS_SKUS,
+  computePastaDates,
+  isPastaCategoryOrSku,
+  isValidIsoDate,
+  normalizeRCategorySlug,
+  normalizeRItemLocation,
+  normalizeRItemRecord,
+  sanitizeShortText,
+  shiftIsoDate,
+  stripAccentsLower,
+} from './rItemsRules.ts';
 import {
-  isAutoManagedGestorDataRTask,
-  matchesGestorDataRTargetTask,
-  normalizeIntegrationText,
-  parseGestorDataREventPayload,
-  type ParsedGestorDataREvent,
-} from './gestorDataRIntegration.ts';
+  getAutoManagedTaskBlockMessage,
+  getAutoManagedTaskKind,
+  matchesAutoTaskAction,
+  type AutoTaskActionType,
+} from './autoTaskRules.ts';
 import {
   VACATION_YEAR,
   DEFAULT_VACATION_ENTITLEMENT,
@@ -111,19 +119,12 @@ import {
   updateFirestoreSyncMeta,
   loadCollectionsFromFirestore,
   loadAuditsFromFirestore,
-  loadPendingGestorDataREventsFromFirestore,
-  loadTodayGestorDataREventsFromFirestore,
-  loadProcessedGestorDataREventsFromFirestore,
-  subscribePendingGestorDataREvents,
-  markGestorDataREventProcessedInFirestore,
-  hasExternalGestorDataRFirebaseConfig,
   getFirebaseConfigInfo,
   isFirestoreInQuotaBackoff,
 } from './firebaseSync.ts';
 import type {
   DailyStatistic,
   SyncCollectionName,
-  FirestoreGestorDataREventDoc,
 } from './firebaseSync.ts';
 
 export interface LisbonDateTimeParts {
@@ -271,14 +272,12 @@ interface AppStore {
   audits: AuditLog[];
   pdes: PdeRequest[];
   notifications: InAppNotification[];
-  salesEntries: DailySalesEntry[];
-  salesPopupAcks: SalesPopupAck[];
   ipDayRecords: IpDayRecord[];
   vacationPeriods: VacationPeriod[];
   vacationPopupAcks: VacationPopupAck[];
   chfVacationRecords: ChfVacationRecord[];
+  rItems: RItem[];
   deletedImportIds?: string[];
-  processedGestorEventIds?: string[];
   firestoreSyncMeta?: {
     collections: Partial<Record<SyncCollectionName, string>>;
     deletions?: Partial<Record<SyncCollectionName, string>>;
@@ -288,7 +287,7 @@ interface AppStore {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DATA_FILE = path.join(DATA_DIR, 'store.json');
-const SYNC_META_FULL_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
+const SYNC_META_FULL_REFRESH_MS = 14 * 24 * 60 * 60 * 1000;
 
 class StorageManager {
   private store: AppStore;
@@ -312,14 +311,6 @@ class StorageManager {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private isSavingDisk = false;
   private needsSaveAgain = false;
-  private gestorDataRUnsubscribe: (() => void) | null = null;
-  private gestorDataRListenerActive = false;
-  private gestorDataRListenerHealthy = false;
-  private gestorDataRListenerKey: string | null = null;
-  private replayedHistoryDates = new Set<string>();
-  private gestorDataRReconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private processingGestorEventIds = new Set<string>();
-  private deferredTodayGestorEvents = new Map<string, FirestoreGestorDataREventDoc>();
 
   constructor() {
     this.store = {
@@ -332,12 +323,11 @@ class StorageManager {
       audits: [],
       pdes: [],
       notifications: [],
-      salesEntries: [],
-      salesPopupAcks: [],
       ipDayRecords: [],
       vacationPeriods: [],
       vacationPopupAcks: [],
       chfVacationRecords: [],
+      rItems: [],
       deletedImportIds: [],
     };
     this.init();
@@ -351,11 +341,11 @@ class StorageManager {
         this.saveTimer = null;
         this.writeStoreSync();
       }
-      if (this.gestorDataRReconnectTimer) {
-        clearTimeout(this.gestorDataRReconnectTimer);
-        this.gestorDataRReconnectTimer = null;
+      if (this.syncMetaFlushTimer) {
+        clearTimeout(this.syncMetaFlushTimer);
+        this.syncMetaFlushTimer = null;
+        void this.flushSyncMetaToFirestore();
       }
-      this.stopGestorDataRRealtimeSync();
     };
     process.once('beforeExit', flushNow);
     process.once('SIGTERM', () => {
@@ -399,10 +389,11 @@ class StorageManager {
     }
 
     if (!this.syncMetaFlushTimer) {
+      // Janela de 20s para agrupar múltiplas alterações num único write de metadados no Firestore
       this.syncMetaFlushTimer = setTimeout(() => {
         this.syncMetaFlushTimer = null;
         void this.flushSyncMetaToFirestore();
-      }, 8_000);
+      }, 20_000);
       if (typeof (this.syncMetaFlushTimer as any).unref === 'function') {
         (this.syncMetaFlushTimer as any).unref();
       }
@@ -1206,9 +1197,9 @@ class StorageManager {
       });
       task.status = 'FEITA';
       task.autoNotDoneAfterDeadline = undefined;
-      task.observation = `Assinalada automaticamente no acesso à app (${shiftLabel})`;
+      task.observation = `Assinalada automaticamente ao entrar no menu Tarefas (${shiftLabel})`;
       task.answeredAt = nowIso;
-      task.answeredBy = `${user.name} (Acesso automático)`;
+      task.answeredBy = `${user.name} (Menu Tarefas)`;
       task.updatedAt = nowIso;
       updatedTasks.push(task);
     }
@@ -1226,7 +1217,7 @@ class StorageManager {
       user.name,
       'ASSINALAR_TAREFA_PRINCIPAL_AUTO',
       'Tarefa',
-      `Tarefa principal assinalada automaticamente no acesso à app (${todayStr} · ${shiftLabel}): ${updatedTasks
+      `Tarefa principal assinalada automaticamente ao entrar no menu Tarefas (${todayStr} · ${shiftLabel}): ${updatedTasks
         .map(t => `"${t.description}"`)
         .join(', ')}`
     );
@@ -1833,12 +1824,19 @@ class StorageManager {
         this.store.audits = this.store.audits || [];
         this.store.pdes = this.store.pdes || [];
         this.store.notifications = this.store.notifications || [];
-        this.store.salesEntries = this.store.salesEntries || [];
-        this.store.salesPopupAcks = this.store.salesPopupAcks || [];
+        // Remover definitivamente qualquer dado legado do antigo módulo de Vendas
+        delete (this.store as any).salesEntries;
+        delete (this.store as any).salesPopupAcks;
+        this.store.audits = (this.store.audits || []).filter(
+          a => a.entity !== 'Vendas' && a.action !== 'REGISTAR_VENDAS' && a.action !== 'APAGAR_VENDAS'
+        );
         this.store.ipDayRecords = this.store.ipDayRecords || [];
         this.store.vacationPeriods = this.store.vacationPeriods || [];
         this.store.vacationPopupAcks = this.store.vacationPopupAcks || [];
         this.store.chfVacationRecords = this.store.chfVacationRecords || [];
+        this.store.rItems = Array.isArray(this.store.rItems)
+          ? (this.store.rItems.map(normalizeRItemRecord).filter(Boolean) as RItem[])
+          : [];
         this.store.deletedImportIds = this.store.deletedImportIds || [];
 
         // Remover definitivamente qualquer dado do antigo sistema IPA e restringir Vínculo apenas a COLABORADOR
@@ -1950,14 +1948,14 @@ class StorageManager {
           ],
           pdes: [],
           notifications: [],
-          salesEntries: [],
-          salesPopupAcks: [],
           ipDayRecords: [],
           vacationPeriods: [],
           vacationPopupAcks: [],
           chfVacationRecords: [],
+          rItems: [],
           deletedImportIds: [],
         };
+        this.ensureProtectedPastasArticles();
         this.stripLegacyIpaAndEnforceRoleRules();
         this.ensureDefaultCollaboratorVacationProfiles();
         this.save();
@@ -1988,14 +1986,14 @@ class StorageManager {
         audits: [],
         pdes: [],
         notifications: [],
-        salesEntries: [],
-        salesPopupAcks: [],
         ipDayRecords: [],
         vacationPeriods: [],
         vacationPopupAcks: [],
         chfVacationRecords: [],
+        rItems: [],
         deletedImportIds: [],
       };
+      this.ensureProtectedPastasArticles();
       this.stripLegacyIpaAndEnforceRoleRules();
       this.ensureDefaultCollaboratorVacationProfiles();
     }
@@ -2064,7 +2062,60 @@ class StorageManager {
       this.store.catalogVersion = CATALOG_VERSION;
     }
 
+    const pastasChanged = this.ensureProtectedPastasArticles();
+    if (pastasChanged.changed) {
+      changed = true;
+      added += pastasChanged.added;
+      updated += pastasChanged.updated;
+    }
+
     return { changed, added, updated, removed };
+  }
+
+  /**
+   * Garante que os 5 artigos oficiais da categoria Pastas (Pastas FS) existem sempre
+   * no catálogo e estão protegidos contra sobrescrita em atualizações futuras.
+   */
+  private ensureProtectedPastasArticles(): { changed: boolean; added: number; updated: number } {
+    let changed = false;
+    let added = 0;
+    let updated = 0;
+
+    for (const pasta of PROTECTED_PASTAS_ARTICLES) {
+      const idx = this.store.articles.findIndex(
+        a => a.id === pasta.id || a.sku === pasta.sku
+      );
+      if (idx === -1) {
+        this.store.articles.push({ ...pasta });
+        added++;
+        changed = true;
+      } else {
+        const existing = this.store.articles[idx];
+        const needsFix =
+          existing.id !== pasta.id ||
+          existing.sku !== pasta.sku ||
+          existing.description !== pasta.description ||
+          existing.category !== pasta.category ||
+          existing.unit !== pasta.unit ||
+          existing.active !== true;
+        if (needsFix) {
+          this.store.articles[idx] = {
+            ...existing,
+            id: pasta.id,
+            sku: pasta.sku,
+            description: pasta.description,
+            category: pasta.category,
+            unit: pasta.unit,
+            active: true,
+            updatedAt: pasta.updatedAt,
+          };
+          updated++;
+          changed = true;
+        }
+      }
+    }
+
+    return { changed, added, updated };
   }
 
   /**
@@ -2378,14 +2429,6 @@ class StorageManager {
       return true;
     });
 
-    this.store.salesPopupAcks = (this.store.salesPopupAcks || []).filter(a => {
-      if (isRemovedRef(a.mecanographicNumber)) {
-        deletedStatisticIds.push(a.id || `sales-ack-${a.mecanographicNumber}`);
-        return false;
-      }
-      return true;
-    });
-
     const changed =
       deletedCollaboratorIds.length > 0 ||
       deletedTaskIds.length > 0 ||
@@ -2410,7 +2453,6 @@ class StorageManager {
     let hasRemoteSnapshot = false;
     let isRemoteCompletelyEmpty = false;
     let remoteLaunchCleanup: ReturnType<StorageManager['applyOfficialLaunchReset']> | null = null;
-    let initialPendingGestorEvents: FirestoreGestorDataREventDoc[] = [];
     const removedColabRemoteIds = {
       collaborators: new Set<string>(),
       tasks: new Set<string>(),
@@ -2423,12 +2465,14 @@ class StorageManager {
     const deltaStocksToPush: StockRecord[] = [];
     const deltaPdesToPush: PdeRequest[] = [];
     const deltaNotifsToPush: InAppNotification[] = [];
+    const deltaRItemsToPush: RItem[] = [];
     const deltaIpRecordsToPush = new Map<string, IpDayRecord>();
     const legacyIpaIdsToDelete = new Set<string>();
+    const legacySalesIdsToDelete = new Set<string>();
+    const legacyGestorEventIdsToDelete = new Set<string>();
     const staleRemoteImportIds = new Set<string>(this.store.deletedImportIds || []);
     const staleRemoteMealIds: string[] = [];
     const staleReadNotificationIds: string[] = [];
-    const staleProcessedGestorEventIds: string[] = [];
 
     try {
       // Hidratação incremental e por delta orientada por sentinela (1 única leitura em arranques quentes!)
@@ -2460,6 +2504,8 @@ class StorageManager {
             ) {
               deltaSince[col] = localTs;
             }
+          } else if (col === 'items' && !localTs) {
+            changedCols.push(col);
           } else if (isStaleFullSync && col !== 'articles') {
             changedCols.push(col);
           }
@@ -2506,11 +2552,10 @@ class StorageManager {
           remote.loadedCollections.includes('articles') && !deltaSet.has('articles');
         loadedStatisticsFromRemote =
           remote.loadedCollections.includes('statistics') && !deltaSet.has('statistics');
-        if (remote.pendingGestorDataREvents && remote.pendingGestorDataREvents.length > 0) {
-          initialPendingGestorEvents = remote.pendingGestorDataREvents;
-        }
-        if (remote.staleProcessedGestorEventIds && remote.staleProcessedGestorEventIds.length > 0) {
-          staleProcessedGestorEventIds.push(...remote.staleProcessedGestorEventIds);
+        if (remote.legacyGestorEventIds && remote.legacyGestorEventIds.length > 0) {
+          for (const id of remote.legacyGestorEventIds) {
+            legacyGestorEventIdsToDelete.add(id);
+          }
         }
         isRemoteCompletelyEmpty =
           loadedFullSet &&
@@ -2578,6 +2623,9 @@ class StorageManager {
           this.store.articles = Array.from(artMap.values());
           this.reconcileOfficialCatalog();
           changed = true;
+        } else {
+          const pastasCheck = this.ensureProtectedPastasArticles();
+          if (pastasCheck.changed) changed = true;
         }
 
         // 3. Tarefas (merge seguro por timestamp — nunca descartar nem apagar tarefas remotas no arranque para proteger IPA)
@@ -2733,42 +2781,49 @@ class StorageManager {
           if (removedDuplicates.length > 0) {
             this.markDeletedImportIds(removedDuplicates.map(d => d.id));
           }
+        }
+
+        // 8b. Gestor de Datas R & Pastas FS (coleção 'items')
+        if (remote.rItems && remote.rItems.length > 0) {
+          const itemMap = new Map((this.store.rItems || []).map(i => [i.id, i]));
+          const remoteItemMap = new Map<string, RItem>();
+          for (const rawRemote of remote.rItems) {
+            const normalized = normalizeRItemRecord(rawRemote);
+            if (!normalized) continue;
+            remoteItemMap.set(normalized.id, normalized);
+            if (this.mutatedKeys.has(`items:${normalized.id}`)) continue;
+            const local = itemMap.get(normalized.id);
+            const remoteTs = normalized.updatedAt || normalized.treatedAt || normalized.addedAt || '';
+            const localTs = local
+              ? local.updatedAt || local.treatedAt || local.addedAt || ''
+              : '';
+            if (!local || remoteTs >= localTs) {
+              itemMap.set(normalized.id, normalized);
+            } else if (localTs > remoteTs) {
+              deltaRItemsToPush.push(local);
+            }
+          }
+          if (!deltaSet.has('items')) {
+            for (const local of this.store.rItems || []) {
+              if (!remoteItemMap.has(local.id)) {
+                deltaRItemsToPush.push(local);
+              }
+            }
+          }
+          this.store.rItems = Array.from(itemMap.values());
+          changed = true;
+        } else if (remote.loadedCollections.includes('items') && !deltaSet.has('items')) {
+          for (const local of this.store.rItems || []) {
+            deltaRItemsToPush.push(local);
+          }
           changed = true;
         }
 
-        // 9. Vendas de Dezembro e confirmações de Pop-up diário
-        if (remote.salesEntries && remote.salesEntries.length > 0) {
-          const salesMap = new Map(this.store.salesEntries.map(s => [s.date, s]));
-          for (const rs of remote.salesEntries) {
-            if (!rs || !rs.date) continue;
-            const docId = rs.id || `sales-day-${rs.date}`;
-            if (this.mutatedKeys.has(`statistics:${docId}`)) continue;
-            const local = salesMap.get(rs.date);
-            if (!local || (rs.updatedAt && (!local.updatedAt || rs.updatedAt >= local.updatedAt))) {
-              salesMap.set(rs.date, { ...rs, id: docId, docType: 'SALES_ENTRY' });
-            }
+        // 9. Purga definitiva de eventuais documentos legados do antigo módulo de Vendas
+        if (remote.legacySalesStatisticIds && remote.legacySalesStatisticIds.length > 0) {
+          for (const legacySalesId of remote.legacySalesStatisticIds) {
+            if (legacySalesId) legacySalesIdsToDelete.add(legacySalesId);
           }
-          this.store.salesEntries = Array.from(salesMap.values()).sort((a, b) => a.date.localeCompare(b.date));
-          changed = true;
-        }
-
-        if (remote.salesPopupAcks && remote.salesPopupAcks.length > 0) {
-          const ackMap = new Map(this.store.salesPopupAcks.map(a => [a.mecanographicNumber, a]));
-          for (const ra of remote.salesPopupAcks) {
-            if (!ra || !ra.mecanographicNumber) continue;
-            const docId = ra.id || `sales-ack-${ra.mecanographicNumber}`;
-            if (this.isRemovedCollaborator(ra.mecanographicNumber)) {
-              removedColabRemoteIds.statistics.add(docId);
-              continue;
-            }
-            if (this.mutatedKeys.has(`statistics:${docId}`)) continue;
-            const local = ackMap.get(ra.mecanographicNumber);
-            if (!local || (ra.seenAt && (!local.seenAt || ra.seenAt >= local.seenAt))) {
-              ackMap.set(ra.mecanographicNumber, { ...ra, id: docId, docType: 'SALES_POPUP_ACK' });
-            }
-          }
-          this.store.salesPopupAcks = Array.from(ackMap.values());
-          changed = true;
         }
 
         // 10. Registos diários de tarefas IP (inclui migração de dados brutos do antigo IPA antes da purga definitiva)
@@ -3149,8 +3204,12 @@ class StorageManager {
         await this.removeBatchFromFirestore('notifications', staleReadNotificationIds);
       }
 
-      if (staleProcessedGestorEventIds.length > 0) {
-        await deleteDocumentsBatch('statistics', staleProcessedGestorEventIds);
+      if (legacyGestorEventIdsToDelete.size > 0) {
+        await deleteDocumentsBatch('statistics', Array.from(legacyGestorEventIdsToDelete));
+        this.noteCollectionSyncedToFirestore('statistics', true);
+        console.log(
+          `[Firebase] Removidos definitivamente ${legacyGestorEventIdsToDelete.size} evento(s) legados da antiga app Gestor de Data R.`
+        );
       }
 
       // Remover do Firestore apenas metadados de versões de importação duplicadas/eliminadas (NUNCA apagar tarefas no arranque!)
@@ -3176,6 +3235,13 @@ class StorageManager {
         console.log(`[Firebase] Removidos definitivamente ${legacyIpaIdsToDelete.size} documento(s) do antigo sistema IPA.`);
       }
 
+      // Apagar definitivamente do Firestore todos os documentos legados do antigo módulo de Vendas
+      if (legacySalesIdsToDelete.size > 0) {
+        await deleteDocumentsBatch('statistics', Array.from(legacySalesIdsToDelete));
+        this.noteCollectionSyncedToFirestore('statistics', true);
+        console.log(`[Firebase] Removidos definitivamente ${legacySalesIdsToDelete.size} documento(s) do antigo módulo de Vendas.`);
+      }
+
       if (deltaCollaboratorsToPush.size > 0) {
         await this.persistBatchToFirestore('collaborators', Array.from(deltaCollaboratorsToPush.values()));
       }
@@ -3193,43 +3259,14 @@ class StorageManager {
       if (deltaNotifsToPush.length > 0) {
         await this.persistBatchToFirestore('notifications', deltaNotifsToPush);
       }
+      if (deltaRItemsToPush.length > 0) {
+        await this.persistBatchToFirestore('items', deltaRItemsToPush);
+      }
     };
 
     syncDeltaToFirestore().catch(err => {
       console.warn('[Firebase] Erro ao sincronizar diferenças com Firestore:', err);
     });
-
-    // Ativar listener em tempo real e processar de imediato quaisquer eventos do Gestor de Data R
-    // que tenham chegado enquanto o processo esteve em repouso no Hostinger.
-    this.reconcileMisattributedGestorDataRTasksForDate()
-      .catch(err => {
-        console.warn('[GestorDataR] Erro ao reconciliar tarefas automáticas de hoje:', err);
-      })
-      .finally(() => {
-        if (initialPendingGestorEvents.length > 0) {
-          this.processFirestoreGestorDataRDocs(initialPendingGestorEvents).catch(err => {
-            console.warn('[GestorDataR] Erro ao processar eventos iniciais do Firestore:', err);
-          });
-        }
-        this.startGestorDataRRealtimeSync();
-        const startupRecoveryDates = new Set<string>(this.getActiveGestorDataRDates());
-        if (this.hasRecoverableGestorDataRTasksForDate('2026-12-17')) {
-          startupRecoveryDates.add('2026-12-17');
-        }
-        for (const recoveryDate of startupRecoveryDates) {
-          const isHistoricalRecovery = recoveryDate === '2026-12-17';
-          const needsRecovery = isHistoricalRecovery
-            ? this.hasRecoverableGestorDataRTasksForDate(recoveryDate)
-            : this.hasPendingGestorDataRTasksForDate(recoveryDate);
-          if (needsRecovery) {
-            this.recoverGestorDataREventsForDate(recoveryDate, {
-              allowHistoricalRecovery: isHistoricalRecovery,
-            }).catch(err => {
-              console.warn(`[GestorDataR] Erro na recuperação inicial de ${recoveryDate}:`, err);
-            });
-          }
-        }
-      });
   }
 
   private writeStoreSync() {
@@ -3302,25 +3339,42 @@ class StorageManager {
     return this.store.audits;
   }
 
+  /**
+   * Regra: colaboradores apenas podem consultar o próprio dia (hoje) ou o dia anterior (ontem)
+   * no fuso horário Europe/Lisbon. Nunca podem consultar dias à frente nem dias mais antigos.
+   */
   public isDateVisibleForCollaborator(dateStr: string, now: Date = new Date()): boolean {
     if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
-    const windowInfo = getCollaboratorVisibleWeekWindow(now);
-    if (dateStr >= windowInfo.currentWeek.weekStart && dateStr <= windowInfo.currentWeek.weekEnd) {
-      return true;
-    }
-    if (
-      windowInfo.isInPreviousWeekGracePeriod &&
-      dateStr >= windowInfo.previousWeek.weekStart &&
-      dateStr <= windowInfo.previousWeek.weekEnd
-    ) {
-      return true;
-    }
-    return false;
+    const todayStr = getLisbonDateTimeParts(now).dateStr;
+    const yesterdayStr = shiftIsoDate(todayStr, -1);
+    return dateStr === todayStr || dateStr === yesterdayStr;
   }
 
-  // --- Datas Selecionáveis da Semana ---
+  // --- Datas Selecionáveis ---
   public getAvailableDates(user?: Collaborator): { date: string; label: string; week: string }[] {
     const windowInfo = getCollaboratorVisibleWeekWindow();
+    const weekdayNames = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
+
+    // Regra: colaboradores apenas veem o dia anterior (ontem) e o próprio dia (hoje)
+    if (user && user.role !== 'ADMIN' && user.role !== 'ADMIN_2') {
+      const todayStr = windowInfo.todayStr;
+      const yesterdayStr = shiftIsoDate(todayStr, -1);
+      const allowedDates = [yesterdayStr, todayStr];
+      return allowedDates.map(dateStr => {
+        const [year, month, day] = dateStr.split('-').map(Number);
+        const utcDate = new Date(Date.UTC(year, month - 1, day));
+        const dayOfWeek = weekdayNames[utcDate.getUTCDay()];
+        const suffix = dateStr === todayStr ? ' (Hoje)' : ' (Ontem)';
+        const label = `${dayOfWeek}, ${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}${suffix}`;
+        const bounds = getWeekBoundsFromDate(dateStr, windowInfo.currentYear);
+        return {
+          date: dateStr,
+          label,
+          week: bounds.weekLabel,
+        };
+      });
+    }
+
     const seedDates = new Set<string>();
 
     // Incluir sempre a semana atual a decorrer
@@ -3363,14 +3417,7 @@ class StorageManager {
       }
     }
 
-    let sorted = Array.from(datesSet).sort();
-
-    // Regra: administradores (ADMIN / ADMIN_2) consultam várias semanas; colaboradores veem apenas a semana em vigor (+ semana anterior nas 3h iniciais de segunda)
-    if (user && user.role !== 'ADMIN' && user.role !== 'ADMIN_2') {
-      sorted = sorted.filter(d => this.isDateVisibleForCollaborator(d));
-    }
-
-    const weekdayNames = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
+    const sorted = Array.from(datesSet).sort();
 
     return sorted.map(dateStr => {
       const [year, month, day] = dateStr.split('-').map(Number);
@@ -4014,8 +4061,8 @@ class StorageManager {
     const nowMs = Date.now();
     target.lastLoginAt = new Date(nowMs).toISOString();
     this.save();
-    // Evitar gravações repetidas no Firestore quando o mesmo utilizador entra várias vezes seguidas
-    if (!Number.isFinite(prevMs) || nowMs - prevMs > 30 * 60 * 1000) {
+    // Otimização de quota Firebase: gravar último login no Firestore no máximo 1x a cada 6 horas por utilizador
+    if (!Number.isFinite(prevMs) || nowMs - prevMs > 6 * 60 * 60 * 1000) {
       void this.persistToFirestore('collaborators', target.id, target);
     }
   }
@@ -4144,19 +4191,11 @@ class StorageManager {
       return { success: false, error: 'Sem permissão para alterar tarefas de outro colaborador.' };
     }
 
-    if (!canManageTasks && task.type === 'PRINCIPAL') {
+    const autoKind = getAutoManagedTaskKind(task);
+    if (!canManageTasks && autoKind) {
       return {
         success: false,
-        error:
-          'A tarefa principal é assinalada automaticamente assim que acede à aplicação no seu dia de trabalho (Manhã após as 04:00 · Tarde após as 14:00).',
-      };
-    }
-
-    if (!canManageTasks && isAutoManagedGestorDataRTask(task.description)) {
-      return {
-        success: false,
-        error:
-          'Esta tarefa é preenchida automaticamente através da app Gestor de Data R e não pode ser marcada por colaboradores.',
+        error: getAutoManagedTaskBlockMessage(autoKind),
       };
     }
 
@@ -4703,6 +4742,23 @@ class StorageManager {
         this.persistBatchToFirestore('notifications', createdNotifications),
       ])
     );
+
+    // Concluir automaticamente a tarefa "ANÁLISE EXCESSO STOCK" do colaborador no dia do registo
+    if (newRecord.type === 'EXCESSO') {
+      try {
+        await this.autoCompleteInternalTask({
+          action: 'ADD_EXCESS_STOCK',
+          date: newRecord.registrationDate,
+          actor: author,
+          article: newRecord.articleDescription,
+          sku: newRecord.articleSku,
+          details: `${newRecord.boxes} cx · ${excessActionLabel}`,
+        });
+      } catch (err) {
+        console.warn('[AutoTasks] Aviso ao atualizar tarefa ANÁLISE EXCESSO STOCK:', err);
+      }
+    }
+
     return { success: true, record: newRecord, warning };
   }
 
@@ -5310,12 +5366,6 @@ class StorageManager {
       })(),
       25_000
     );
-
-    // Se a escala publicada inclui tarefas de hoje do Gestor de Data R, reaplicar de imediato eventos pendentes
-    const todayStr = getLisbonDateTimeParts().dateStr;
-    if (this.hasPendingGestorDataRTasksForDate(todayStr)) {
-      void this.replayDeferredGestorDataREventsAndSync();
-    }
 
     return { success: true };
   }
@@ -6387,203 +6437,6 @@ class StorageManager {
     }
     this.performanceCache.set(cacheKey, result);
     return result;
-  }
-
-  // ==================== VENDAS DE DEZEMBRO 2026 & POP-UP DIÁRIO ====================
-
-  public getSalesDashboard(): SalesDashboardSummary {
-    const todayLisbonStr = getLisbonDateTimeParts().dateStr;
-    return buildSalesDashboardSummary(this.store.salesEntries || [], todayLisbonStr);
-  }
-
-  private parseSalesAmount(rawAmount: unknown): number | null {
-    if (typeof rawAmount === 'number') {
-      return Number.isFinite(rawAmount) ? Math.round((rawAmount + Number.EPSILON) * 100) / 100 : null;
-    }
-    if (typeof rawAmount === 'string') {
-      let cleaned = rawAmount
-        .replace(/EUR/gi, '')
-        .replace(/€/g, '')
-        .replace(/[\s\u00A0]/g, '')
-        .trim();
-      if (!cleaned) return null;
-      const lastComma = cleaned.lastIndexOf(',');
-      const lastDot = cleaned.lastIndexOf('.');
-      if (lastComma !== -1 && lastDot !== -1) {
-        if (lastComma > lastDot) {
-          cleaned = cleaned.replace(/\./g, '').replace(',', '.');
-        } else {
-          cleaned = cleaned.replace(/,/g, '');
-        }
-      } else if (lastComma !== -1) {
-        cleaned = cleaned.replace(',', '.');
-      }
-      const parsed = Number(cleaned);
-      if (!Number.isFinite(parsed)) return null;
-      return Math.round((parsed + Number.EPSILON) * 100) / 100;
-    }
-    return null;
-  }
-
-  public async upsertDailySalesEntry(
-    date: string,
-    rawAmount: unknown,
-    author: Collaborator
-  ): Promise<{ success: boolean; error?: string; entry?: DailySalesEntry; dashboard?: SalesDashboardSummary }> {
-    const normalizedDate = String(date || '').trim();
-    if (!/^2026-12-(0[1-9]|[12]\d|3[01])$/.test(normalizedDate)) {
-      return {
-        success: false,
-        error: 'Selecione um dia válido de Dezembro de 2026 (01/12/2026 a 31/12/2026).',
-      };
-    }
-
-    const amount = this.parseSalesAmount(rawAmount);
-    if (amount === null || Math.abs(amount) > 100_000_000) {
-      return {
-        success: false,
-        error: 'Introduza um valor de vendas válido em euros (EUR).',
-      };
-    }
-
-    const now = new Date().toISOString();
-    const docId = `sales-day-${normalizedDate}`;
-    const existingIdx = this.store.salesEntries.findIndex(e => e.date === normalizedDate);
-    const entry: DailySalesEntry = {
-      id: docId,
-      docType: 'SALES_ENTRY',
-      date: normalizedDate,
-      amount,
-      updatedAt: now,
-      updatedByNumber: author.mecanographicNumber,
-      updatedByName: author.name,
-    };
-
-    if (existingIdx >= 0) {
-      this.store.salesEntries[existingIdx] = entry;
-    } else {
-      this.store.salesEntries.push(entry);
-      this.store.salesEntries.sort((a, b) => a.date.localeCompare(b.date));
-    }
-
-    const [y, m, d] = normalizedDate.split('-');
-    this.logAudit(
-      author.mecanographicNumber,
-      author.name,
-      'REGISTAR_VENDAS',
-      'Vendas',
-      `Vendas de ${d}/${m}/${y} registadas: ${amount.toLocaleString('pt-PT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`
-    );
-
-    this.save();
-    await this.waitBrieflyForFirestore(this.persistToFirestore('statistics', entry.id, entry));
-
-    return {
-      success: true,
-      entry,
-      dashboard: this.getSalesDashboard(),
-    };
-  }
-
-  public async deleteDailySalesEntry(
-    date: string,
-    author: Collaborator
-  ): Promise<{ success: boolean; error?: string; dashboard?: SalesDashboardSummary }> {
-    const normalizedDate = String(date || '').trim();
-    const existingIdx = this.store.salesEntries.findIndex(e => e.date === normalizedDate);
-    if (existingIdx < 0) {
-      return { success: false, error: 'Não existe registo de vendas para esse dia.' };
-    }
-
-    const removed = this.store.salesEntries[existingIdx];
-    this.store.salesEntries.splice(existingIdx, 1);
-
-    const [y, m, d] = normalizedDate.split('-');
-    this.logAudit(
-      author.mecanographicNumber,
-      author.name,
-      'APAGAR_VENDAS',
-      'Vendas',
-      `Registo de vendas de ${d}/${m}/${y} (${removed.amount.toLocaleString('pt-PT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €) removido`
-    );
-
-    this.save();
-    await this.waitBrieflyForFirestore(this.removeFromFirestore('statistics', removed.id || `sales-day-${normalizedDate}`));
-
-    return {
-      success: true,
-      dashboard: this.getSalesDashboard(),
-    };
-  }
-
-  public getSalesPopupForUser(
-    user: Collaborator,
-    preview = false,
-    includeLatest = false
-  ): SalesPopupResponse {
-    const dashboard = this.getSalesDashboard();
-    const popup = buildCollaboratorSalesPopupData(dashboard);
-
-    if (!popup) {
-      return { shouldShow: false, popup: null };
-    }
-
-    if ((user.role === 'ADMIN' || user.role === 'ADMIN_2') && (preview || includeLatest)) {
-      return { shouldShow: false, popup };
-    }
-
-    if (user.role !== 'COLABORADOR') {
-      return { shouldShow: false, popup: null };
-    }
-
-    const ack = (this.store.salesPopupAcks || []).find(
-      a => a.mecanographicNumber === user.mecanographicNumber
-    );
-    const alreadySeen =
-      Boolean(ack) &&
-      ack!.lastSeenSaleDate === popup.saleDate &&
-      ack!.lastSeenSaleUpdatedAt === popup.saleUpdatedAt;
-
-    return {
-      shouldShow: !alreadySeen,
-      popup: includeLatest || !alreadySeen ? popup : null,
-    };
-  }
-
-  public async acknowledgeSalesPopup(
-    user: Collaborator,
-    saleDate: string,
-    saleUpdatedAt: string
-  ): Promise<{ success: boolean }> {
-    const normalizedDate = String(saleDate || '').trim();
-    const normalizedUpdatedAt = String(saleUpdatedAt || '').trim();
-    if (!normalizedDate) {
-      return { success: false };
-    }
-
-    const now = new Date().toISOString();
-    const docId = `sales-ack-${user.mecanographicNumber}`;
-    const ack: SalesPopupAck = {
-      id: docId,
-      docType: 'SALES_POPUP_ACK',
-      mecanographicNumber: user.mecanographicNumber,
-      lastSeenSaleDate: normalizedDate,
-      lastSeenSaleUpdatedAt: normalizedUpdatedAt,
-      seenAt: now,
-    };
-
-    const existingIdx = this.store.salesPopupAcks.findIndex(
-      a => a.mecanographicNumber === user.mecanographicNumber
-    );
-    if (existingIdx >= 0) {
-      this.store.salesPopupAcks[existingIdx] = ack;
-    } else {
-      this.store.salesPopupAcks.push(ack);
-    }
-
-    this.save();
-    await this.waitBrieflyForFirestore(this.persistToFirestore('statistics', ack.id, ack));
-    return { success: true };
   }
 
   // ---------------- FÉRIAS 2027 ----------------
@@ -7669,244 +7522,72 @@ class StorageManager {
     };
   }
 
-  // ---------------- INTEGRAÇÃO AUTOMÁTICA: GESTOR DE DATA R ----------------
+  // ---------------- TAREFAS AUTOMÁTICAS INTERNAS ----------------
 
-  private normalizeMecanographicForMatch(raw?: string): string {
-    if (!raw) return '';
-    const trimmed = raw.trim();
-    const digitsOnly = trimmed.replace(/\D+/g, '');
-    if (digitsOnly) {
-      return digitsOnly.replace(/^0+/, '') || '0';
-    }
-    return normalizeIntegrationText(trimmed);
-  }
-
-  private resolveCollaboratorForIntegration(
-    mecanographicNumber?: string,
-    collaboratorName?: string,
-    candidateTasks?: DailyTask[]
-  ): { mecanographicNumber?: string; name?: string } | null {
-    const cleanMec = mecanographicNumber?.trim();
-    const cleanName = collaboratorName?.trim();
-
-    const findByMec = (mecCandidate: string) => {
-      const exact = this.store.collaborators.find(
-        c => c.mecanographicNumber.trim() === mecCandidate
-      );
-      if (exact) return exact;
-      const normTarget = this.normalizeMecanographicForMatch(mecCandidate);
-      if (!normTarget) return undefined;
-      return this.store.collaborators.find(
-        c => this.normalizeMecanographicForMatch(c.mecanographicNumber) === normTarget
-      );
-    };
-
-    if (cleanMec) {
-      const byMec = findByMec(cleanMec);
-      if (byMec) {
-        return { mecanographicNumber: byMec.mecanographicNumber, name: byMec.name };
-      }
-      return { mecanographicNumber: cleanMec, name: cleanName || undefined };
-    }
-
-    if (!cleanName) return null;
-
-    // Se collaboratorName vier no formato "436450 - YASMIN" ou "YASMIN (436450)", tentar número mecanográfico embutido
-    const embeddedNumberMatch = cleanName.match(/\b(\d{4,10})\b/);
-    if (embeddedNumberMatch) {
-      const byEmbedded = findByMec(embeddedNumberMatch[1]);
-      if (byEmbedded) {
-        return { mecanographicNumber: byEmbedded.mecanographicNumber, name: byEmbedded.name };
-      }
-    }
-
-    const normTarget = normalizeIntegrationText(cleanName);
-    const exactMatch = this.store.collaborators.find(
-      c => normalizeIntegrationText(c.name) === normTarget
-    );
-    if (exactMatch) {
-      return { mecanographicNumber: exactMatch.mecanographicNumber, name: exactMatch.name };
-    }
-
-    const targetTokens = normTarget.split(' ').filter(Boolean);
-    const matchInPool = (pool: Array<{ mecanographicNumber: string; name: string }>) => {
-      if (targetTokens.length >= 2) {
-        const tokenMatches = pool.filter(c => {
-          const colabTokens = normalizeIntegrationText(c.name).split(' ').filter(Boolean);
-          return targetTokens.every(tok => colabTokens.includes(tok));
-        });
-        if (tokenMatches.length === 1) return tokenMatches[0];
-
-        // Também aceitar correspondência onde todos os tokens do nome curto do colaborador estão no nome completo enviado
-        const reverseMatches = pool.filter(c => {
-          const colabTokens = normalizeIntegrationText(c.name).split(' ').filter(Boolean);
-          return colabTokens.length >= 2 && colabTokens.every(tok => targetTokens.includes(tok));
-        });
-        if (reverseMatches.length === 1) return reverseMatches[0];
-      } else if (targetTokens.length === 1) {
-        const firstTokenMatches = pool.filter(c => {
-          const colabTokens = normalizeIntegrationText(c.name).split(' ').filter(Boolean);
-          return colabTokens[0] === targetTokens[0];
-        });
-        if (firstTokenMatches.length === 1) return firstTokenMatches[0];
-      }
-      return null;
-    };
-
-    const allColabsMatch = matchInPool(this.store.collaborators);
-    if (allColabsMatch) {
-      return {
-        mecanographicNumber: allColabsMatch.mecanographicNumber,
-        name: allColabsMatch.name,
-      };
-    }
-
-    // Desempate seguro pelos colaboradores que efetivamente têm a tarefa nesse dia
-    if (candidateTasks && candidateTasks.length > 0) {
-      const uniqueTaskColabs = Array.from(
-        new Map(
-          candidateTasks.map(t => [
-            t.mecanographicNumber,
-            { mecanographicNumber: t.mecanographicNumber, name: t.collaboratorName },
-          ])
-        ).values()
-      );
-      const dayPoolMatch = matchInPool(uniqueTaskColabs);
-      if (dayPoolMatch) {
-        return {
-          mecanographicNumber: dayPoolMatch.mecanographicNumber,
-          name: dayPoolMatch.name,
-        };
-      }
-    }
-
-    return { name: cleanName };
-  }
-
-  public async applyGestorDataREvent(
-    payload: ParsedGestorDataREvent,
-    options?: { allowHistoricalRecovery?: boolean; forceTargetDate?: string }
-  ): Promise<{
-    success: boolean;
-    statusCode?: number;
-    error?: string;
-    event?: ParsedGestorDataREvent['event'];
+  /**
+   * Conclui automaticamente tarefas pendentes do próprio colaborador no dia da tarefa
+   * a partir de ações internas da aplicação:
+   * - ADD_DATE          -> "VERIFICAR R's e VALIDADES" (Validades / Pastas Frutos Secos)
+   * - ADD_EXCESS_STOCK  -> "ANÁLISE EXCESSO STOCK" (Stocks - Excesso)
+   * - TREAT_R           -> "DEPRECIADOS (PML / APP R's)" (Validades - Tratar R's)
+   */
+  public async autoCompleteInternalTask(input: {
+    action: AutoTaskActionType;
     date?: string;
-    matchMode?: 'COLLABORATOR' | 'DAY_FALLBACK' | 'ALL';
-    matchingDayTasksCount?: number;
-    actorDayTasksCount?: number;
-    selectedTasksCount?: number;
-    updatedCount?: number;
-    alreadyCompletedCount?: number;
-    skippedNonPendingCount?: number;
-    updatedTasks?: Array<{
-      id: string;
-      description: string;
-      mecanographicNumber: string;
-      collaboratorName: string;
-      date: string;
-      status: TaskStatus;
-    }>;
-  }> {
+    actor: Collaborator;
+    article?: string;
+    sku?: string;
+    details?: string;
+  }): Promise<{ updatedCount: number }> {
+    const { action, actor } = input;
+    if (!actor || !actor.mecanographicNumber) {
+      return { updatedCount: 0 };
+    }
+
     const todayLisbon = getLisbonDateTimeParts().dateStr;
-    // Preferir sempre a data real da ação (createdAt/timestamp) quando <= hoje, porque `date`
-    // pode conter uma data de validade do artigo (anterior ou posterior ao dia de trabalho).
-    let targetDate = todayLisbon;
-    if (options?.forceTargetDate) {
-      targetDate = options.forceTargetDate;
-    } else if (payload.actionDate && payload.actionDate <= todayLisbon) {
-      targetDate = payload.actionDate;
-    } else if (payload.date && payload.date <= todayLisbon) {
-      targetDate = payload.date;
+    const targetDate =
+      input.date && /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : todayLisbon;
+
+    if (isTaskStatusLockedForCollaborator(targetDate)) {
+      return { updatedCount: 0 };
     }
 
-    if (!options?.allowHistoricalRecovery && isTaskStatusLockedForCollaborator(targetDate)) {
-      return {
-        success: false,
-        statusCode: 409,
-        error:
-          'O prazo para atualizar automaticamente tarefas deste dia terminou às 02:00 do dia seguinte.',
-      };
-    }
-
-    const dayTasks = this.store.tasks.filter(t => t.date === targetDate);
-    const matchingDayTasks = dayTasks.filter(t =>
-      matchesGestorDataRTargetTask(t.description, payload.event)
+    const mecClean = String(actor.mecanographicNumber).trim();
+    const pendingMatches = (this.store.tasks || []).filter(
+      t =>
+        t.date === targetDate &&
+        String(t.mecanographicNumber || '').trim() === mecClean &&
+        t.status === 'POR_ASSINALAR' &&
+        matchesAutoTaskAction(t.description, action)
     );
 
-    const hasCollaboratorHint = Boolean(payload.mecanographicNumber || payload.collaboratorName);
-    const resolvedActor = hasCollaboratorHint
-      ? this.resolveCollaboratorForIntegration(
-          payload.mecanographicNumber,
-          payload.collaboratorName,
-          matchingDayTasks.length > 0 ? matchingDayTasks : dayTasks
-        )
-      : null;
-
-    let selectedTasks: DailyTask[] = [];
-    let actorDayTasksCount = dayTasks.length;
-    let matchMode: 'COLLABORATOR' | 'DAY_FALLBACK' | 'ALL' = 'COLLABORATOR';
-
-    if (payload.scope === 'ALL') {
-      selectedTasks = matchingDayTasks;
-      matchMode = 'ALL';
-    } else {
-      // Comportamento padrão obrigatório: marcar APENAS as tarefas do colaborador que adicionou/tratou a data R.
-      // Nunca marcar tarefas de outros colaboradores caso o colaborador não venha identificado.
-      if (!hasCollaboratorHint) {
-        return {
-          success: false,
-          statusCode: 400,
-          error:
-            'Evento sem identificação do colaborador (envie mecanographicNumber ou collaboratorName para marcar apenas a tarefa desse colaborador).',
-        };
-      }
-
-      actorDayTasksCount = dayTasks.filter(task =>
-        this.doesTaskBelongToActor(task, resolvedActor, payload.collaboratorName)
-      ).length;
-      selectedTasks = matchingDayTasks.filter(task =>
-        this.doesTaskBelongToActor(task, resolvedActor, payload.collaboratorName)
-      );
-      matchMode = 'COLLABORATOR';
+    if (pendingMatches.length === 0) {
+      return { updatedCount: 0 };
     }
 
     const nowIso = new Date().toISOString();
-    const actorDisplay =
-      resolvedActor?.name || payload.collaboratorName || payload.mecanographicNumber || '';
-    const answeredByLabel = actorDisplay
-      ? `Gestor de Data R (${actorDisplay})`
-      : 'Gestor de Data R';
-
+    const moduleLabel =
+      action === 'ADD_EXCESS_STOCK'
+        ? 'Stocks'
+        : 'Validades';
     const actionSummary =
-      payload.event === 'ADD_DATE' ? 'Data adicionada no dia' : "R's tratado";
+      action === 'ADD_DATE'
+        ? 'Data adicionada para depreciar'
+        : action === 'ADD_EXCESS_STOCK'
+        ? 'Excesso de stock registado'
+        : 'Data tratada nas Validades';
+
     const metaParts: string[] = [];
-    if (actorDisplay) metaParts.push(`por ${actorDisplay}`);
-    if (payload.sku) metaParts.push(`SKU ${payload.sku}`);
-    if (payload.article) metaParts.push(payload.article);
-    if (payload.details) metaParts.push(payload.details);
-    const autoObservation = `Automático via Gestor de Data R — ${actionSummary}${
+    if (input.sku) metaParts.push(`SKU ${input.sku}`);
+    if (input.article) metaParts.push(input.article);
+    if (input.details) metaParts.push(input.details);
+
+    const autoObservation = `Automático via ${moduleLabel} — ${actionSummary}${
       metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : ''
     }`;
+    const answeredByLabel = `${actor.name} (${moduleLabel})`;
 
-    const updatedTasks: DailyTask[] = [];
-    let alreadyCompletedCount = 0;
-    let skippedNonPendingCount = 0;
-
-    for (const task of selectedTasks) {
-      if (task.status === 'FEITA') {
-        alreadyCompletedCount++;
-        continue;
-      }
-      const isAutoExpiredRecoverable =
-        Boolean(options?.allowHistoricalRecovery) &&
-        task.status === 'NAO_FEITA' &&
-        task.autoNotDoneAfterDeadline === true;
-      if (task.status !== 'POR_ASSINALAR' && !isAutoExpiredRecoverable) {
-        skippedNonPendingCount++;
-        continue;
-      }
-
+    for (const task of pendingMatches) {
       if (!Array.isArray(task.history)) task.history = [];
       task.history.push({
         status: task.status,
@@ -7923,783 +7604,479 @@ class StorageManager {
       task.answeredAt = nowIso;
       task.answeredBy = answeredByLabel;
       task.updatedAt = nowIso;
-      updatedTasks.push(task);
     }
 
-    if (updatedTasks.length > 0) {
-      const affectedMecs = Array.from(new Set(updatedTasks.map(t => t.mecanographicNumber)));
-      const syncOps: Promise<any>[] = updatedTasks.map(task =>
-        this.persistToFirestore('tasks', task.id, task)
-      );
-
-      for (const mec of affectedMecs) {
-        const updatedIpRecord = this.snapshotLiveDayForIp(mec, targetDate, {
-          forceIfRecordExists: true,
-        });
-        if (updatedIpRecord) {
-          syncOps.push(
-            this.persistToFirestore('statistics', updatedIpRecord.id, {
-              ...updatedIpRecord,
-              docType: 'IP_DAY_RECORD',
-            })
-          );
-        }
-      }
-
-      const taskSummary = updatedTasks
-        .map(t => `"${t.description}" (${t.collaboratorName})`)
-        .join(', ');
-      this.logAudit(
-        resolvedActor?.mecanographicNumber || 'INTEGRACAO',
-        answeredByLabel,
-        'INTEGRACAO_GESTOR_DATA_R',
-        'Tarefa',
-        `Evento ${payload.event} em ${targetDate} concluiu automaticamente ${updatedTasks.length} tarefa(s): ${taskSummary}`
-      );
-
-      this.save();
-      await this.waitBrieflyForFirestore(Promise.all(syncOps), 4000);
-    }
-
-    return {
-      success: true,
-      event: payload.event,
-      date: targetDate,
-      matchMode,
-      matchingDayTasksCount: matchingDayTasks.length,
-      actorDayTasksCount,
-      selectedTasksCount: selectedTasks.length,
-      updatedCount: updatedTasks.length,
-      alreadyCompletedCount,
-      skippedNonPendingCount,
-      updatedTasks: updatedTasks.map(t => ({
-        id: t.id,
-        description: t.description,
-        mecanographicNumber: t.mecanographicNumber,
-        collaboratorName: t.collaboratorName,
-        date: t.date,
-        status: t.status,
-      })),
-    };
-  }
-
-  private lastGestorDataRSyncAt = 0;
-  private gestorDataRSyncPromise: Promise<number> | null = null;
-
-  private getPreviousDateStr(dateStr: string): string {
-    const dt = new Date(`${dateStr}T12:00:00.000Z`);
-    if (Number.isNaN(dt.getTime())) return dateStr;
-    dt.setUTCDate(dt.getUTCDate() - 1);
-    return dt.toISOString().slice(0, 10);
-  }
-
-  private getActiveGestorDataRDates(): string[] {
-    const lisbon = getLisbonDateTimeParts();
-    const dates = [lisbon.dateStr];
-    // Entre 00:00 e 02:00 (hora de Lisboa), o dia anterior ainda está aberto para tarefas automáticas
-    if (lisbon.hour < 2) {
-      const yesterdayStr = this.getPreviousDateStr(lisbon.dateStr);
-      if (!isTaskStatusLockedForCollaborator(yesterdayStr)) {
-        dates.unshift(yesterdayStr);
-      }
-    }
-    return dates;
-  }
-
-  public hasPendingGestorDataRTasksForDate(dateStr?: string): boolean {
-    const targetDate = dateStr || getLisbonDateTimeParts().dateStr;
-    return this.store.tasks.some(
-      t =>
-        t.date === targetDate &&
-        t.status === 'POR_ASSINALAR' &&
-        isAutoManagedGestorDataRTask(t.description)
-    );
-  }
-
-  public hasRecoverableGestorDataRTasksForDate(dateStr: string): boolean {
-    return this.store.tasks.some(
-      t =>
-        t.date === dateStr &&
-        isAutoManagedGestorDataRTask(t.description) &&
-        (t.status === 'POR_ASSINALAR' ||
-          (t.status === 'NAO_FEITA' && t.autoNotDoneAfterDeadline === true))
-    );
-  }
-
-  private hasLocallyProcessedGestorEvent(eventKey: string): boolean {
-    const list = this.store.processedGestorEventIds;
-    return Array.isArray(list) && list.includes(eventKey);
-  }
-
-  private rememberLocallyProcessedGestorEvent(eventKey: string): void {
-    if (!Array.isArray(this.store.processedGestorEventIds)) {
-      this.store.processedGestorEventIds = [];
-    }
-    if (!this.store.processedGestorEventIds.includes(eventKey)) {
-      this.store.processedGestorEventIds.push(eventKey);
-      if (this.store.processedGestorEventIds.length > 500) {
-        this.store.processedGestorEventIds = this.store.processedGestorEventIds.slice(-500);
-      }
-      this.save();
-    }
-  }
-
-  private scheduleGestorDataRReconnect(): void {
-    if (this.gestorDataRReconnectTimer) return;
-    this.gestorDataRReconnectTimer = setTimeout(() => {
-      this.gestorDataRReconnectTimer = null;
-      this.startGestorDataRRealtimeSync();
-    }, 60_000);
-    if (typeof (this.gestorDataRReconnectTimer as any).unref === 'function') {
-      (this.gestorDataRReconnectTimer as any).unref();
-    }
-  }
-
-  private stopGestorDataRRealtimeSync(): void {
-    if (this.gestorDataRUnsubscribe) {
-      try {
-        this.gestorDataRUnsubscribe();
-      } catch {
-        // ignore
-      }
-      this.gestorDataRUnsubscribe = null;
-    }
-    this.gestorDataRListenerActive = false;
-    this.gestorDataRListenerHealthy = false;
-    this.gestorDataRListenerKey = null;
-  }
-
-  private startGestorDataRRealtimeSync(): void {
-    const activeDates = this.getActiveGestorDataRDates();
-    const listenerKey = activeDates.join(',');
-    if (
-      this.gestorDataRListenerActive &&
-      this.gestorDataRListenerHealthy &&
-      this.gestorDataRListenerKey === listenerKey
-    ) {
-      return;
-    }
-    const fbInfo = getFirebaseConfigInfo();
-    const hasPrimary = fbInfo.connected || fbInfo.projectId !== 'não configurado';
-    if (!hasPrimary && !hasExternalGestorDataRFirebaseConfig()) return;
-
-    this.stopGestorDataRRealtimeSync();
-
-    try {
-      this.gestorDataRUnsubscribe = subscribePendingGestorDataREvents(
-        docs => {
-          this.gestorDataRListenerHealthy = true;
-          void this.processFirestoreGestorDataRDocs(docs);
-        },
-        (source, collectionName) => {
-          console.warn(
-            `[GestorDataR] Listener em ${source}:${collectionName} interrompido; a ativar fallback e reconexão automática.`
-          );
-          this.stopGestorDataRRealtimeSync();
-          this.scheduleGestorDataRReconnect();
-        },
-        activeDates
-      );
-      this.gestorDataRListenerActive = true;
-      this.gestorDataRListenerHealthy = true;
-      this.gestorDataRListenerKey = listenerKey;
-      console.log(
-        `[GestorDataR] Listener em tempo real ativo no Firestore para [${listenerKey}] (com recuperação automática).`
-      );
-    } catch (err) {
-      this.gestorDataRListenerActive = false;
-      this.gestorDataRListenerHealthy = false;
-      this.gestorDataRListenerKey = null;
-      console.warn('[GestorDataR] Aviso ao ativar listener em tempo real:', err);
-      this.scheduleGestorDataRReconnect();
-    }
-  }
-
-  private async replayDeferredGestorDataREventsAndSync(): Promise<void> {
-    if (this.deferredTodayGestorEvents.size > 0) {
-      const pending = Array.from(this.deferredTodayGestorEvents.values());
-      this.deferredTodayGestorEvents.clear();
-      await this.processFirestoreGestorDataRDocs(pending, { ignoreLocalProcessedCache: true });
-    }
-    for (const activeDate of this.getActiveGestorDataRDates()) {
-      if (this.hasPendingGestorDataRTasksForDate(activeDate)) {
-        await this.recoverGestorDataREventsForDate(activeDate);
-      }
-    }
-  }
-
-  private async processFirestoreGestorDataRDocs(
-    pendingDocs: FirestoreGestorDataREventDoc[],
-    options?: {
-      ignoreLocalProcessedCache?: boolean;
-      allowHistoricalRecovery?: boolean;
-      onlyForDate?: string;
-    }
-  ): Promise<{
-    updatedCount: number;
-    alreadyCompletedCount: number;
-    unmatchedCount: number;
-    sampleIssues: string[];
-  }> {
-    if (!pendingDocs || pendingDocs.length === 0) {
-      return { updatedCount: 0, alreadyCompletedCount: 0, unmatchedCount: 0, sampleIssues: [] };
-    }
-    const todayLisbon = getLisbonDateTimeParts().dateStr;
-    const ignoreLocalCache = Boolean(options?.ignoreLocalProcessedCache);
-    const allowHistoricalRecovery = Boolean(options?.allowHistoricalRecovery);
-    const onlyForDate = options?.onlyForDate;
-    let totalTasksUpdated = 0;
-    let totalAlreadyCompleted = 0;
-    let unmatchedCount = 0;
-    const sampleIssues: string[] = [];
-
-    for (const docItem of pendingDocs) {
-      const eventKey = `${docItem.source}:${docItem.collectionName}/${docItem.id}`;
-      if (this.processingGestorEventIds.has(eventKey)) continue;
-      if (!ignoreLocalCache && this.hasLocallyProcessedGestorEvent(eventKey)) continue;
-      this.processingGestorEventIds.add(eventKey);
-
-      const wasAlreadyMarkedProcessedInRemote =
-        docItem.data.processed === true || docItem.data.docType === 'GESTOR_DATA_R_EVENT_PROCESSED';
-
-      try {
-        const parsed = parseGestorDataREventPayload(docItem.data);
-        if (!parsed.ok) {
-          unmatchedCount++;
-          if (sampleIssues.length < 5) {
-            sampleIssues.push(`${eventKey}: ${parsed.error} (chaves: ${Object.keys(docItem.data).slice(0, 8).join(',')})`);
-          }
-          console.warn(`[GestorDataR] Evento inválido (${eventKey}): ${parsed.error}`);
-          this.rememberLocallyProcessedGestorEvent(eventKey);
-          if (!wasAlreadyMarkedProcessedInRemote) {
-            await markGestorDataREventProcessedInFirestore(
-              docItem.id,
-              { status: 'INVALID', note: parsed.error },
-              docItem.collectionName,
-              docItem.source
-            );
-          }
-          continue;
-        }
-
-        // Em modo de recuperação focada numa data (ex: 2026-12-17), ignorar eventos de outros dias
-        const inferredEventDate =
-          parsed.data.actionDate && parsed.data.actionDate <= todayLisbon
-            ? parsed.data.actionDate
-            : parsed.data.date && parsed.data.date <= todayLisbon
-            ? parsed.data.date
-            : undefined;
-        if (onlyForDate && inferredEventDate && inferredEventDate !== onlyForDate) {
-          continue;
-        }
-
-        const result = await this.applyGestorDataREvent(parsed.data, {
-          allowHistoricalRecovery,
-          forceTargetDate: onlyForDate,
-        });
-        if (!result.success) {
-          unmatchedCount++;
-          if (sampleIssues.length < 5) {
-            sampleIssues.push(`${eventKey}: ${result.error}`);
-          }
-          console.warn(`[GestorDataR] Evento bloqueado/ignorado (${eventKey}): ${result.error}`);
-          this.rememberLocallyProcessedGestorEvent(eventKey);
-          if (!wasAlreadyMarkedProcessedInRemote) {
-            await markGestorDataREventProcessedInFirestore(
-              docItem.id,
-              {
-                status: result.statusCode === 409 ? 'LOCKED' : 'IGNORED',
-                note: result.error,
-              },
-              docItem.collectionName,
-              docItem.source
-            );
-          }
-          continue;
-        }
-
-        const updatedCount = result.updatedCount || 0;
-        const alreadyCompleted = result.alreadyCompletedCount || 0;
-        const skippedNonPending = result.skippedNonPendingCount || 0;
-        const actorDayTasksCount = result.actorDayTasksCount || 0;
-        const selectedTasksCount = result.selectedTasksCount || 0;
-        const matchingCount = result.matchingDayTasksCount || 0;
-        totalTasksUpdated += updatedCount;
-        totalAlreadyCompleted += alreadyCompleted;
-
-        if (updatedCount === 0 && alreadyCompleted === 0 && selectedTasksCount === 0) {
-          unmatchedCount++;
-          if (sampleIssues.length < 5) {
-            sampleIssues.push(
-              `${eventKey}: ${parsed.data.event} (${result.date}) ator="${parsed.data.mecanographicNumber || parsed.data.collaboratorName || '?'}" sem tarefa R correspondente (tarefas ator no dia=${actorDayTasksCount})`
-            );
-          }
-        }
-
-        if (updatedCount > 0 || !wasAlreadyMarkedProcessedInRemote) {
-          console.log(
-            `[GestorDataR] Firestore ${eventKey} -> ${parsed.data.event} (${result.date}): ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s), ${selectedTasksCount} tarefa(s) do colaborador / ${matchingCount} no dia.`
-          );
-        }
-
-        const isPastDayEvent = Boolean(
-          result.date && result.date < todayLisbon && isTaskStatusLockedForCollaborator(result.date)
-        );
-        const actorHasScheduleWithoutTargetTask = actorDayTasksCount > 0 && selectedTasksCount === 0;
-
-        if (
-          updatedCount > 0 ||
-          alreadyCompleted > 0 ||
-          skippedNonPending > 0 ||
-          actorHasScheduleWithoutTargetTask ||
-          isPastDayEvent
-        ) {
-          this.deferredTodayGestorEvents.delete(eventKey);
-          this.rememberLocallyProcessedGestorEvent(eventKey);
-          if (!wasAlreadyMarkedProcessedInRemote || updatedCount > 0) {
-            await markGestorDataREventProcessedInFirestore(
-              docItem.id,
-              {
-                status:
-                  selectedTasksCount > 0 || updatedCount > 0 || alreadyCompleted > 0
-                    ? 'PROCESSED'
-                    : 'IGNORED',
-                updatedCount,
-                note:
-                  updatedCount > 0 || alreadyCompleted > 0
-                    ? `${parsed.data.event} em ${result.date}: ${updatedCount} atualizada(s), ${alreadyCompleted} já feita(s).`
-                    : `${parsed.data.event} em ${result.date}: colaborador sem tarefa R alvo neste dia.`,
-              },
-              docItem.collectionName,
-              docItem.source
-            );
-          }
-        } else {
-          // Escala do dia do colaborador ainda não carregada/publicada: guardar em memória para aplicar assim que disponível
-          this.deferredTodayGestorEvents.set(eventKey, docItem);
-        }
-      } finally {
-        this.processingGestorEventIds.delete(eventKey);
-      }
-    }
-
-    return {
-      updatedCount: totalTasksUpdated,
-      alreadyCompletedCount: totalAlreadyCompleted,
-      unmatchedCount,
-      sampleIssues,
-    };
-  }
-
-  /**
-   * Recupera e reaplica todos os eventos do Gestor de Data R para uma data específica (incluindo
-   * eventos já marcados como processados/ignorados anteriormente no Firestore).
-   */
-  public async recoverGestorDataREventsForDate(
-    targetDate: string,
-    options?: { allowHistoricalRecovery?: boolean }
-  ): Promise<{
-    date: string;
-    eventsFound: number;
-    tasksUpdated: number;
-    alreadyCompleted: number;
-    unmatchedCount: number;
-    sampleIssues: string[];
-  }> {
-    const fbInfo = getFirebaseConfigInfo();
-    const hasPrimary = fbInfo.connected || fbInfo.projectId !== 'não configurado';
-    if (!hasPrimary && !hasExternalGestorDataRFirebaseConfig()) {
-      return {
-        date: targetDate,
-        eventsFound: 0,
-        tasksUpdated: 0,
-        alreadyCompleted: 0,
-        unmatchedCount: 0,
-        sampleIssues: ['Firebase não configurado neste ambiente.'],
-      };
-    }
-
-    const mergedMap = new Map<string, FirestoreGestorDataREventDoc>();
-    const [pendingDocs, dayDocs] = await Promise.all([
-      loadPendingGestorDataREventsFromFirestore(targetDate),
-      loadTodayGestorDataREventsFromFirestore(targetDate),
-    ]);
-    for (const d of pendingDocs) {
-      mergedMap.set(`${d.source}:${d.collectionName}/${d.id}`, d);
-    }
-    for (const d of dayDocs) {
-      const k = `${d.source}:${d.collectionName}/${d.id}`;
-      if (!mergedMap.has(k)) {
-        mergedMap.set(k, d);
-      }
-    }
-
-    this.replayedHistoryDates.add(targetDate);
-    this.lastGestorDataRSyncAt = Date.now();
-
-    const allDocs = Array.from(mergedMap.values());
-    const stats = await this.processFirestoreGestorDataRDocs(allDocs, {
-      ignoreLocalProcessedCache: true,
-      allowHistoricalRecovery: Boolean(options?.allowHistoricalRecovery),
-      onlyForDate: targetDate,
+    const updatedIpRecord = this.snapshotLiveDayForIp(mecClean, targetDate, {
+      forceIfRecordExists: true,
     });
 
-    console.log(
-      `[GestorDataR] Recuperação ${targetDate}: ${allDocs.length} evento(s) lido(s), ${stats.updatedCount} tarefa(s) atualizada(s), ${stats.alreadyCompletedCount} já feita(s), ${stats.unmatchedCount} sem correspondência.${
-        stats.sampleIssues.length > 0 ? ` Detalhes: ${stats.sampleIssues.join(' | ')}` : ''
-      }`
-    );
-
-    return {
-      date: targetDate,
-      eventsFound: allDocs.length,
-      tasksUpdated: stats.updatedCount,
-      alreadyCompleted: stats.alreadyCompletedCount,
-      unmatchedCount: stats.unmatchedCount,
-      sampleIssues: stats.sampleIssues,
-    };
-  }
-
-  /**
-   * Verificação inteligente orientada por atividade:
-   * - Cobre o dia de hoje, o dia anterior durante a janela de tolerância (00:00–02:00 Lisboa)
-   *   e a recuperação única de 2026-12-17 (incluindo tarefas auto-expiradas após as 02:00).
-   * - 0 leituras se já não houver tarefas R pendentes/recuperáveis para a data consultada!
-   */
-  public async maybeTriggerGestorDataRSyncForDate(
-    requestedDate?: string,
-    options?: { allowBriefWaitOnFirstSync?: boolean }
-  ): Promise<void> {
-    const activeDates = this.getActiveGestorDataRDates();
-    const todayStr = activeDates[activeDates.length - 1];
-    const effectiveDate = requestedDate || todayStr;
-
-    const isActiveDate = activeDates.includes(effectiveDate);
-    const isOneTime20261217Recovery =
-      effectiveDate === '2026-12-17' && !this.replayedHistoryDates.has('2026-12-17');
-
-    if (!isActiveDate && !isOneTime20261217Recovery) return;
-
-    const hasTasksToCheck = isOneTime20261217Recovery
-      ? this.hasRecoverableGestorDataRTasksForDate(effectiveDate)
-      : this.hasPendingGestorDataRTasksForDate(effectiveDate);
-    if (!hasTasksToCheck) return;
-
-    const expectedListenerKey = activeDates.join(',');
-    if (!this.gestorDataRListenerHealthy || this.gestorDataRListenerKey !== expectedListenerKey) {
-      this.startGestorDataRRealtimeSync();
-    }
-
-    const now = Date.now();
-    const minIntervalMs = this.gestorDataRListenerHealthy ? 180_000 : 60_000;
-    const needsDateHistoryRecovery = !this.replayedHistoryDates.has(effectiveDate);
-    const isFirstSync = this.lastGestorDataRSyncAt === 0 || needsDateHistoryRecovery;
-    if (!isFirstSync && now - this.lastGestorDataRSyncAt < minIntervalMs) {
-      return;
-    }
-
-    const syncPromise = needsDateHistoryRecovery
-      ? this.recoverGestorDataREventsForDate(effectiveDate, {
-          allowHistoricalRecovery: isOneTime20261217Recovery,
-        }).then(r => r.tasksUpdated)
-      : this.syncPendingGestorDataREventsFromFirestore(true, { targetDate: effectiveDate });
-
-    if (options?.allowBriefWaitOnFirstSync && isFirstSync) {
-      await Promise.race([
-        syncPromise.catch(() => 0),
-        new Promise<void>(resolve => setTimeout(resolve, 3000)),
-      ]);
-    } else {
-      syncPromise.catch(err => {
-        console.warn('[GestorDataR] Aviso na sincronização em segundo plano:', err);
-      });
-    }
-  }
-
-  public async syncPendingGestorDataREventsFromFirestore(
-    force = false,
-    options?: { includeTodayHistory?: boolean; targetDate?: string }
-  ): Promise<number> {
-    const fbInfo = getFirebaseConfigInfo();
-    const hasPrimary = fbInfo.connected || fbInfo.projectId !== 'não configurado';
-    if (!hasPrimary && !hasExternalGestorDataRFirebaseConfig()) return 0;
-
-    const targetDate = options?.targetDate || getLisbonDateTimeParts().dateStr;
-    if (!force && !this.hasPendingGestorDataRTasksForDate(targetDate)) {
-      return 0;
-    }
-
-    if (this.gestorDataRSyncPromise) {
-      return this.gestorDataRSyncPromise;
-    }
-
-    const now = Date.now();
-    const cooldownMs = this.gestorDataRListenerHealthy ? 180_000 : 60_000;
-    const includeTodayHistory = Boolean(options?.includeTodayHistory);
-    if (!force && !includeTodayHistory && now - this.lastGestorDataRSyncAt < cooldownMs) return 0;
-
-    this.lastGestorDataRSyncAt = now;
-    this.gestorDataRSyncPromise = (async () => {
-      try {
-        const mergedMap = new Map<string, FirestoreGestorDataREventDoc>();
-        const pendingDocs = await loadPendingGestorDataREventsFromFirestore(targetDate);
-        for (const d of pendingDocs) {
-          mergedMap.set(`${d.source}:${d.collectionName}/${d.id}`, d);
-        }
-
-        if (includeTodayHistory) {
-          const dayAllDocs = await loadTodayGestorDataREventsFromFirestore(targetDate);
-          for (const d of dayAllDocs) {
-            const k = `${d.source}:${d.collectionName}/${d.id}`;
-            if (!mergedMap.has(k)) {
-              mergedMap.set(k, d);
-            }
-          }
-          this.replayedHistoryDates.add(targetDate);
-        }
-
-        const allDocs = Array.from(mergedMap.values());
-        if (allDocs.length > 0) {
-          console.log(
-            `[GestorDataR] Encontrados ${allDocs.length} evento(s) no Firestore${
-              includeTodayHistory ? ` (incl. recuperação de ${targetDate})` : ''
-            }.`
-          );
-        }
-        const stats = await this.processFirestoreGestorDataRDocs(allDocs, {
-          ignoreLocalProcessedCache: includeTodayHistory,
-        });
-        return stats.updatedCount;
-      } catch (err) {
-        console.warn('[GestorDataR] Erro ao processar eventos do Firestore:', err);
-        return 0;
-      } finally {
-        this.gestorDataRSyncPromise = null;
-      }
-    })();
-
-    return this.gestorDataRSyncPromise;
-  }
-
-  private doesTaskBelongToActor(
-    task: DailyTask,
-    resolvedActor: { mecanographicNumber?: string; name?: string } | null,
-    fallbackName?: string
-  ): boolean {
-    const actorMec = resolvedActor?.mecanographicNumber?.trim();
-    const actorMecNorm = this.normalizeMecanographicForMatch(actorMec);
-    const actorNormName = resolvedActor?.name
-      ? normalizeIntegrationText(resolvedActor.name)
-      : fallbackName
-      ? normalizeIntegrationText(fallbackName)
-      : '';
-    const actorTokens = actorNormName ? actorNormName.split(' ').filter(Boolean) : [];
-
-    if (actorMec && task.mecanographicNumber.trim() === actorMec) return true;
-    if (
-      actorMecNorm &&
-      this.normalizeMecanographicForMatch(task.mecanographicNumber) === actorMecNorm
-    ) {
-      return true;
-    }
-    const taskNormName = normalizeIntegrationText(task.collaboratorName);
-    if (actorNormName && taskNormName === actorNormName) {
-      return true;
-    }
-    if (actorTokens.length >= 2) {
-      const taskTokens = taskNormName.split(' ').filter(Boolean);
-      if (actorTokens.every(tok => taskTokens.includes(tok))) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private stripAutoGestorDataRObservation(observation?: string): string | undefined {
-    if (!observation) return undefined;
-    const parts = observation
-      .split('|')
-      .map(p => p.trim())
-      .filter(p => p.length > 0 && !p.includes('Automático via Gestor de Data R'));
-    return parts.length > 0 ? parts.join(' | ') : undefined;
-  }
-
-  private extractActorFromAutoTask(task: DailyTask): string {
-    const answeredBy = (task.answeredBy || '').trim();
-    const byMatch = answeredBy.match(/^Gestor de Data R\s*\(([^)]{1,120})\)\s*$/i);
-    if (byMatch?.[1]?.trim()) return byMatch[1].trim();
-
-    const obs = (task.observation || '').trim();
-    const obsMatch = obs.match(/Automático via Gestor de Data R[^(]*\([^)]*\bpor\s+([^·)]{1,120})/i);
-    if (obsMatch?.[1]?.trim()) return obsMatch[1].trim();
-
-    return '';
-  }
-
-  private isTaskAutoMarkedByGestorDataR(task: DailyTask): boolean {
-    const answeredBy = (task.answeredBy || '').trim();
-    const obs = (task.observation || '').trim();
-    return /^Gestor de Data R\b/i.test(answeredBy) || obs.includes('Automático via Gestor de Data R');
-  }
-
-  /**
-   * Analisa as tarefas automáticas do Gestor de Data R de hoje (VERIFICAR R's e VALIDADES,
-   * DEPRECIADOS (APP R's) e DEPRECIADOS (PML)) e reverte para POR_ASSINALAR as que foram
-   * indevidamente assinaladas para outros colaboradores, repondo depois apenas os colaboradores
-   * que efetivamente registaram ou trataram uma data R nesse dia.
-   */
-  public async reconcileMisattributedGestorDataRTasksForDate(dateStr?: string): Promise<{
-    date: string;
-    revertedCount: number;
-    replayedEventsUpdatedCount: number;
-  }> {
-    const targetDate = dateStr || getLisbonDateTimeParts().dateStr;
-    const dayTasks = this.store.tasks.filter(t => t.date === targetDate);
-    const autoDoneTasks = dayTasks.filter(
-      t =>
-        isAutoManagedGestorDataRTask(t.description) &&
-        t.status === 'FEITA' &&
-        this.isTaskAutoMarkedByGestorDataR(t)
-    );
-
-    if (autoDoneTasks.length === 0) {
-      return { date: targetDate, revertedCount: 0, replayedEventsUpdatedCount: 0 };
-    }
-
-    // Detetar marcações em massa sem nome de colaborador (vários colaboradores com o mesmo answeredAt)
-    const unnamedTimestampCounts = new Map<string, Set<string>>();
-    for (const t of autoDoneTasks) {
-      const actorHint = this.extractActorFromAutoTask(t);
-      if (!actorHint && t.answeredAt) {
-        const bucketKey = `${matchesGestorDataRTargetTask(t.description, 'ADD_DATE') ? 'ADD' : 'TREAT'}:${t.answeredAt}`;
-        if (!unnamedTimestampCounts.has(bucketKey)) {
-          unnamedTimestampCounts.set(bucketKey, new Set());
-        }
-        unnamedTimestampCounts.get(bucketKey)!.add(t.mecanographicNumber);
-      }
-    }
-
-    const nowIso = new Date().toISOString();
-    const revertedTasks: DailyTask[] = [];
-
-    for (const task of autoDoneTasks) {
-      const actorHint = this.extractActorFromAutoTask(task);
-      let shouldRevert = false;
-
-      if (actorHint) {
-        const isPureDigits = /^\d{3,12}$/.test(actorHint);
-        const resolvedActor = this.resolveCollaboratorForIntegration(
-          isPureDigits ? actorHint : undefined,
-          isPureDigits ? undefined : actorHint,
-          dayTasks
-        );
-        if (!this.doesTaskBelongToActor(task, resolvedActor, actorHint)) {
-          shouldRevert = true;
-        }
-      } else if (task.answeredAt) {
-        const bucketKey = `${matchesGestorDataRTargetTask(task.description, 'ADD_DATE') ? 'ADD' : 'TREAT'}:${task.answeredAt}`;
-        if ((unnamedTimestampCounts.get(bucketKey)?.size || 0) >= 2) {
-          shouldRevert = true;
-        }
-      }
-
-      if (!shouldRevert) continue;
-
-      if (Array.isArray(task.history) && task.history.length > 0) {
-        const lastHist = task.history[task.history.length - 1];
-        if (lastHist.status === 'POR_ASSINALAR') {
-          task.history.pop();
-        }
-      }
-
-      task.status = 'POR_ASSINALAR';
-      task.observation = this.stripAutoGestorDataRObservation(task.observation);
-      task.answeredAt = undefined;
-      task.answeredBy = undefined;
-      task.updatedAt = nowIso;
-      revertedTasks.push(task);
-    }
-
-    if (revertedTasks.length === 0) {
-      return { date: targetDate, revertedCount: 0, replayedEventsUpdatedCount: 0 };
-    }
-
-    const affectedMecs = Array.from(new Set(revertedTasks.map(t => t.mecanographicNumber)));
-    const syncOps: Promise<any>[] = revertedTasks.map(task =>
-      this.persistToFirestore('tasks', task.id, task)
-    );
-
-    for (const mec of affectedMecs) {
-      const updatedIpRecord = this.snapshotLiveDayForIp(mec, targetDate, {
-        forceIfRecordExists: true,
-      });
-      if (updatedIpRecord) {
-        syncOps.push(
-          this.persistToFirestore('statistics', updatedIpRecord.id, {
-            ...updatedIpRecord,
-            docType: 'IP_DAY_RECORD',
-          })
-        );
-      }
-    }
-
-    const summary = revertedTasks
+    const taskSummary = pendingMatches
       .map(t => `"${t.description}" (${t.collaboratorName})`)
       .join(', ');
     this.logAudit(
-      'SISTEMA',
-      'Reajuste Automático Gestor de Data R',
-      'REAJUSTE_GESTOR_DATA_R',
+      actor.mecanographicNumber,
+      answeredByLabel,
+      `AUTO_TAREFA_${action}`,
       'Tarefa',
-      `Reajustadas ${revertedTasks.length} tarefa(s) em ${targetDate} para POR_ASSINALAR (atribuição individual por colaborador): ${summary}`
+      `Ação interna ${action} em ${targetDate} concluiu automaticamente ${pendingMatches.length} tarefa(s): ${taskSummary}`
     );
 
+    this.bumpDataRevision(false);
     this.save();
-    await this.waitBrieflyForFirestore(Promise.all(syncOps));
 
-    // Reaplicar estritamente por colaborador os eventos já processados hoje no Firestore,
-    // garantindo que qualquer colaborador que realmente adicionou/tratou um R hoje fica marcado como FEITA
-    let replayedEventsUpdatedCount = 0;
-    try {
-      const processedEvents = await loadProcessedGestorDataREventsFromFirestore(targetDate);
-      for (const docItem of processedEvents) {
-        const parsed = parseGestorDataREventPayload(docItem.data);
-        if (!parsed.ok) continue;
-        if (!parsed.data.mecanographicNumber && !parsed.data.collaboratorName) continue;
-
-        const eventDate = parsed.data.date;
-        const processedAtDate =
-          typeof docItem.data.processedAt === 'string'
-            ? docItem.data.processedAt.slice(0, 10)
-            : '';
-        const matchesDay =
-          eventDate === targetDate ||
-          (!eventDate && processedAtDate === targetDate) ||
-          (eventDate && eventDate > targetDate && processedAtDate === targetDate);
-        if (!matchesDay) continue;
-
-        const replayResult = await this.applyGestorDataREvent({
-          ...parsed.data,
-          date: targetDate,
-          scope: 'COLLABORATOR',
-        });
-        if (replayResult.success && replayResult.updatedCount) {
-          replayedEventsUpdatedCount += replayResult.updatedCount;
-        }
-      }
-    } catch (err) {
-      console.warn('[GestorDataR] Aviso ao reaplicar eventos processados de hoje:', err);
+    const syncOps: Promise<any>[] = pendingMatches.map(task =>
+      this.persistToFirestore('tasks', task.id, task)
+    );
+    if (updatedIpRecord) {
+      syncOps.push(
+        this.persistToFirestore('statistics', updatedIpRecord.id, {
+          ...updatedIpRecord,
+          docType: 'IP_DAY_RECORD',
+        })
+      );
     }
 
-    console.log(
-      `[GestorDataR] Reajuste de ${targetDate}: ${revertedTasks.length} tarefa(s) revertida(s) para POR_ASSINALAR, ${replayedEventsUpdatedCount} tarefa(s) confirmada(s) individualmente.`
+    await this.waitBrieflyForFirestore(Promise.all(syncOps), 2500);
+    return { updatedCount: pendingMatches.length };
+  }
+
+  // ==================== VALIDADES & PASTAS FRUTOS SECOS ====================
+
+  public getRItems(): { items: RItem[]; todayLisbon: string } {
+    const todayLisbon = getLisbonDateTimeParts().dateStr;
+    const list = [...(this.store.rItems || [])].sort((a, b) =>
+      (b.addedAt || '').localeCompare(a.addedAt || '')
+    );
+    return { items: list, todayLisbon };
+  }
+
+  private findCatalogArticleForRItem(input: {
+    articleId?: string;
+    productCode?: string;
+    productName?: string;
+  }): Article | null {
+    const idClean = String(input.articleId || '').trim();
+    const skuClean = String(input.productCode || '').trim();
+    const nameClean = stripAccentsLower(String(input.productName || ''));
+
+    if (idClean) {
+      const byId = this.store.articles.find(a => a.active && a.id === idClean);
+      if (byId) return byId;
+    }
+    if (skuClean) {
+      const bySku = this.store.articles.find(a => a.active && a.sku.trim() === skuClean);
+      if (bySku) return bySku;
+    }
+    if (nameClean) {
+      const byName = this.store.articles.find(
+        a => a.active && stripAccentsLower(a.description) === nameClean
+      );
+      if (byName) return byName;
+    }
+    return null;
+  }
+
+  public async createRItem(
+    payload: {
+      mode: RItemCreateMode;
+      articleId?: string;
+      productCode?: string;
+      productName?: string;
+      rDate?: string;
+      productionDate?: string;
+      quantity: number;
+      location?: RItemLocation;
+      subLocation?: string;
+      notes?: string;
+    },
+    actor: Collaborator
+  ): Promise<{ success: boolean; statusCode?: number; error?: string; item?: RItem }> {
+    const todayLisbon = getLisbonDateTimeParts().dateStr;
+    const mode: RItemCreateMode = payload.mode === 'pastas_fs' ? 'pastas_fs' : 'standard';
+
+    const qty = Math.floor(Number(payload.quantity));
+    if (!Number.isFinite(qty) || qty < 1 || qty > 99999) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: 'A quantidade deve ser um número inteiro igual ou superior a 1.',
+      };
+    }
+
+    const article = this.findCatalogArticleForRItem({
+      articleId: payload.articleId,
+      productCode: payload.productCode,
+      productName: payload.productName,
+    });
+
+    if (!article) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: 'Selecione um artigo válido da lista oficial de artigos.',
+      };
+    }
+
+    const isPasta =
+      isPastaCategoryOrSku(article.category, article.sku) ||
+      PROTECTED_PASTAS_IDS.has(article.id) ||
+      PROTECTED_PASTAS_SKUS.has(article.sku);
+
+    const nowIso = new Date().toISOString();
+    let newItem: RItem;
+
+    if (mode === 'pastas_fs') {
+      if (!isPasta || !PROTECTED_PASTAS_SKUS.has(article.sku)) {
+        return {
+          success: false,
+          statusCode: 400,
+          error: 'Em Pastas Frutos Secos apenas podem ser registados os 5 artigos oficiais da categoria Pastas.',
+        };
+      }
+      const productionDate = String(payload.productionDate || '').trim();
+      if (!isValidIsoDate(productionDate)) {
+        return {
+          success: false,
+          statusCode: 400,
+          error: 'Indique uma data de produção válida.',
+        };
+      }
+
+      const { rDate, expiryDate } = computePastaDates(productionDate);
+
+      // Bloquear duplicado pendente para a mesma pasta + mesma data de produção/depreciação
+      const duplicatePasta = (this.store.rItems || []).find(
+        existing =>
+          existing.status === 'pendente' &&
+          normalizeRCategorySlug(existing.category) === 'pastas' &&
+          (existing.productCode === article.sku ||
+            stripAccentsLower(existing.productName) === stripAccentsLower(article.description)) &&
+          (existing.productionDate === productionDate || existing.rDate === rDate)
+      );
+      if (duplicatePasta) {
+        return {
+          success: false,
+          statusCode: 409,
+          error: 'Já existe um registo ativo desta pasta para esta data de produção/depreciação.',
+        };
+      }
+
+      newItem = {
+        id: `pfs-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        rDate,
+        productionDate,
+        expiryDate,
+        productName: article.description,
+        productCode: article.sku,
+        category: 'pastas',
+        quantity: qty,
+        unit: 'un',
+        location: 'loja',
+        addedByNumber: actor.mecanographicNumber,
+        addedByName: actor.name,
+        addedAt: nowIso,
+        status: 'pendente',
+        updatedAt: nowIso,
+      };
+    } else {
+      if (isPasta) {
+        return {
+          success: false,
+          statusCode: 400,
+          error: 'Os artigos da categoria Pastas só podem ser selecionados e registados em Pastas Frutos Secos.',
+        };
+      }
+
+      const rDate = String(payload.rDate || '').trim();
+      if (!isValidIsoDate(rDate)) {
+        return {
+          success: false,
+          statusCode: 400,
+          error: 'Indique uma Data R válida.',
+        };
+      }
+
+      const minAllowed = shiftIsoDate(todayLisbon, -2);
+      const maxAllowed = shiftIsoDate(todayLisbon, 1);
+      if (rDate < minAllowed || rDate > maxAllowed) {
+        return {
+          success: false,
+          statusCode: 400,
+          error: 'A Data R selecionada deve corresponder a -2 Dias, -1 Dia, Hoje ou Amanhã.',
+        };
+      }
+
+      const location = normalizeRItemLocation(payload.location);
+      const subLocation = sanitizeShortText(payload.subLocation, 120);
+      const notes = sanitizeShortText(payload.notes, 500);
+
+      // Bloqueio de duplicado pendente (artigo + rDate + localização)
+      const duplicate = (this.store.rItems || []).find(
+        existing =>
+          existing.status === 'pendente' &&
+          existing.rDate === rDate &&
+          existing.location === location &&
+          ((existing.productCode && existing.productCode === article.sku) ||
+            stripAccentsLower(existing.productName) === stripAccentsLower(article.description))
+      );
+      if (duplicate) {
+        return {
+          success: false,
+          statusCode: 409,
+          error: '"R " já adicionado.',
+        };
+      }
+
+      newItem = {
+        id: `r-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        rDate,
+        productName: article.description,
+        productCode: article.sku,
+        category: normalizeRCategorySlug(article.category),
+        quantity: qty,
+        unit: 'un',
+        location,
+        ...(subLocation ? { subLocation } : {}),
+        ...(notes ? { notes } : {}),
+        addedByNumber: actor.mecanographicNumber,
+        addedByName: actor.name,
+        addedAt: nowIso,
+        status: 'pendente',
+        updatedAt: nowIso,
+      };
+    }
+
+    this.store.rItems = this.store.rItems || [];
+    this.store.rItems.unshift(newItem);
+    this.logAudit(
+      actor.mecanographicNumber,
+      actor.name,
+      mode === 'pastas_fs' ? 'ADICIONAR_PASTA_FS' : 'ADICIONAR_DATA_R',
+      'GestorDatasR',
+      `${newItem.productName} (${newItem.productCode || '-'}) · ${newItem.quantity} un · Data R ${newItem.rDate} · ${
+        newItem.location === 'armazem' ? 'Armazém' : 'Loja'
+      }`
+    );
+    this.save();
+    await this.waitBrieflyForFirestore(this.persistToFirestore('items', newItem.id, newItem));
+
+    // Registar automaticamente a ação ADD_DATE do dia de hoje (Europe/Lisbon) nas tarefas diárias
+    try {
+      await this.autoCompleteInternalTask({
+        action: 'ADD_DATE',
+        date: todayLisbon,
+        actor,
+        article: newItem.productName,
+        sku: newItem.productCode,
+        details: mode === 'pastas_fs' ? 'Pastas Frutos Secos' : newItem.location === 'armazem' ? 'Armazém' : 'Loja',
+      });
+    } catch (err) {
+      console.warn('[AutoTasks] Aviso ao atualizar tarefa VERIFICAR R\'s e VALIDADES:', err);
+    }
+
+    return { success: true, item: newItem };
+  }
+
+  public async treatRItem(
+    id: string,
+    payload: { status: 'tratado' | 'nao_encontrado'; depreciatedQuantity?: number },
+    actor: Collaborator
+  ): Promise<{ success: boolean; statusCode?: number; error?: string; item?: RItem }> {
+    const todayLisbon = getLisbonDateTimeParts().dateStr;
+    const item = (this.store.rItems || []).find(i => i.id === id);
+    if (!item) {
+      return { success: false, statusCode: 404, error: 'Registo de Data R não encontrado.' };
+    }
+    if (item.status !== 'pendente') {
+      return { success: false, statusCode: 409, error: 'Este registo já foi tratado.' };
+    }
+    if (item.rDate > todayLisbon) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: 'Artigos com data de amanhã ou futura ainda não podem ser tratados.',
+      };
+    }
+
+    const nextStatus = payload.status === 'nao_encontrado' ? 'nao_encontrado' : 'tratado';
+    let depreciatedQty = 0;
+    if (nextStatus === 'tratado') {
+      const rawDep =
+        payload.depreciatedQuantity === undefined ? item.quantity : Number(payload.depreciatedQuantity);
+      const depInt = Math.floor(rawDep);
+      if (!Number.isFinite(depInt) || depInt < 0 || depInt > 99999) {
+        return {
+          success: false,
+          statusCode: 400,
+          error: 'As unidades depreciadas devem ser um número inteiro igual ou superior a 0.',
+        };
+      }
+      depreciatedQty = depInt;
+    }
+
+    const nowIso = new Date().toISOString();
+    item.status = nextStatus;
+    item.treatmentType = nextStatus === 'nao_encontrado' ? 'nao_encontrado' : 'normal';
+    item.depreciatedQuantity = depreciatedQty;
+    item.treatedAt = nowIso;
+    item.treatedByNumber = actor.mecanographicNumber;
+    item.treatedByName = actor.name;
+    item.updatedAt = nowIso;
+
+    this.logAudit(
+      actor.mecanographicNumber,
+      actor.name,
+      nextStatus === 'nao_encontrado' ? 'TRATAR_R_NAO_ENCONTRADO' : 'TRATAR_R',
+      'GestorDatasR',
+      `${item.productName} (${item.productCode || '-'}) · Data R ${item.rDate} · Depreciado: ${depreciatedQty} un`
+    );
+    this.save();
+    await this.waitBrieflyForFirestore(this.persistToFirestore('items', item.id, item));
+
+    // Registar automaticamente a ação TREAT_R do dia de hoje (Europe/Lisbon) nas tarefas diárias
+    try {
+      await this.autoCompleteInternalTask({
+        action: 'TREAT_R',
+        date: todayLisbon,
+        actor,
+        article: item.productName,
+        sku: item.productCode,
+        details:
+          nextStatus === 'nao_encontrado'
+            ? 'Não encontrado'
+            : `${depreciatedQty} un depreciadas`,
+      });
+    } catch (err) {
+      console.warn('[AutoTasks] Aviso ao atualizar tarefa DEPRECIADOS:', err);
+    }
+
+    return { success: true, item };
+  }
+
+  public async batchTreatRItems(
+    ids: string[],
+    payload: { status: 'tratado' | 'nao_encontrado'; depreciatedMode?: 'full' | 'zero' },
+    actor: Collaborator
+  ): Promise<{ success: boolean; statusCode?: number; error?: string; items?: RItem[] }> {
+    const todayLisbon = getLisbonDateTimeParts().dateStr;
+    const idSet = new Set((ids || []).filter(Boolean));
+    if (idSet.size === 0) {
+      return { success: false, statusCode: 400, error: 'Selecione pelo menos um artigo para tratar.' };
+    }
+
+    const targets = (this.store.rItems || []).filter(
+      item => idSet.has(item.id) && item.status === 'pendente' && item.rDate <= todayLisbon
     );
 
-    return {
-      date: targetDate,
-      revertedCount: revertedTasks.length,
-      replayedEventsUpdatedCount,
-    };
+    if (targets.length === 0) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: 'Nenhum dos artigos selecionados está elegível para tratamento hoje.',
+      };
+    }
+
+    const nextStatus = payload.status === 'nao_encontrado' ? 'nao_encontrado' : 'tratado';
+    const nowIso = new Date().toISOString();
+
+    for (const item of targets) {
+      const depreciatedQty =
+        nextStatus === 'nao_encontrado'
+          ? 0
+          : payload.depreciatedMode === 'zero'
+          ? 0
+          : item.quantity;
+      item.status = nextStatus;
+      item.treatmentType = nextStatus === 'nao_encontrado' ? 'nao_encontrado' : 'normal';
+      item.depreciatedQuantity = depreciatedQty;
+      item.treatedAt = nowIso;
+      item.treatedByNumber = actor.mecanographicNumber;
+      item.treatedByName = actor.name;
+      item.updatedAt = nowIso;
+    }
+
+    this.logAudit(
+      actor.mecanographicNumber,
+      actor.name,
+      nextStatus === 'nao_encontrado' ? 'TRATAR_R_LOTE_NAO_ENCONTRADO' : 'TRATAR_R_LOTE',
+      'GestorDatasR',
+      `${targets.length} artigo(s) tratados em lote (${nextStatus})`
+    );
+    this.save();
+    await this.waitBrieflyForFirestore(this.persistBatchToFirestore('items', targets));
+
+    try {
+      await this.autoCompleteInternalTask({
+        action: 'TREAT_R',
+        date: todayLisbon,
+        actor,
+        article: `${targets.length} artigo(s) em lote`,
+        details: nextStatus === 'nao_encontrado' ? 'Lote não encontrado' : 'Tratamento em lote',
+      });
+    } catch (err) {
+      console.warn('[AutoTasks] Aviso ao atualizar tarefa DEPRECIADOS (lote):', err);
+    }
+
+    return { success: true, items: targets };
+  }
+
+  public async restoreRItem(
+    id: string,
+    actor: Collaborator
+  ): Promise<{ success: boolean; statusCode?: number; error?: string; item?: RItem }> {
+    const item = (this.store.rItems || []).find(i => i.id === id);
+    if (!item) {
+      return { success: false, statusCode: 404, error: 'Registo de Data R não encontrado.' };
+    }
+    if (item.status === 'pendente') {
+      return { success: true, item };
+    }
+
+    const nowIso = new Date().toISOString();
+    item.status = 'pendente';
+    delete item.treatmentType;
+    delete item.treatedAt;
+    delete item.treatedByNumber;
+    delete item.treatedByName;
+    delete item.depreciatedQuantity;
+    item.updatedAt = nowIso;
+
+    this.logAudit(
+      actor.mecanographicNumber,
+      actor.name,
+      'RESTAURAR_R',
+      'GestorDatasR',
+      `${item.productName} (${item.productCode || '-'}) · Data R ${item.rDate} restaurado para pendente`
+    );
+    this.save();
+    await this.waitBrieflyForFirestore(this.persistToFirestore('items', item.id, item));
+
+    return { success: true, item };
+  }
+
+  public async deleteRItem(
+    id: string,
+    actor: Collaborator
+  ): Promise<{ success: boolean; statusCode?: number; error?: string }> {
+    const idx = (this.store.rItems || []).findIndex(i => i.id === id);
+    if (idx === -1) {
+      return { success: false, statusCode: 404, error: 'Registo de Data R não encontrado.' };
+    }
+
+    const [removed] = this.store.rItems.splice(idx, 1);
+    this.logAudit(
+      actor.mecanographicNumber,
+      actor.name,
+      normalizeRCategorySlug(removed.category) === 'pastas'
+        ? 'APAGAR_PASTA_DATA_INEXISTENTE'
+        : 'APAGAR_DATA_R',
+      'GestorDatasR',
+      `${removed.productName} (${removed.productCode || '-'}) · Data R ${removed.rDate} removido definitivamente`
+    );
+    this.save();
+    await this.waitBrieflyForFirestore(this.removeFromFirestore('items', removed.id));
+
+    return { success: true };
   }
 }
 

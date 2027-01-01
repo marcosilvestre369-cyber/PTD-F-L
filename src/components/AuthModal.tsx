@@ -45,9 +45,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
   return (
     <div className="min-h-screen bg-surface flex items-center justify-center p-4 sm:p-6 relative">
 
-      <div className="bg-surface-card rounded-2xl border border-line max-w-4xl w-full overflow-hidden grid grid-cols-1 md:grid-cols-12 items-stretch shadow-sm">
+      <div className="bg-surface-card rounded-3xl border border-line max-w-4xl w-full overflow-hidden grid grid-cols-1 md:grid-cols-12 items-stretch shadow-xl">
         {/* Painel Visual Temático — Secção Frutas e Legumes */}
-        <div className="md:col-span-6 relative min-h-[210px] md:min-h-[460px] bg-hero-bg overflow-hidden flex flex-col justify-between p-6">
+        <div className="md:col-span-6 relative min-h-[220px] md:min-h-[480px] bg-hero-bg overflow-hidden flex flex-col justify-between p-7">
           {!heroImgError ? (
             <img
               src={heroProduceImg}
@@ -60,11 +60,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
           ) : null}
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#112613]/90 via-[#163619]/45 to-[#163619]/25"
+            className="absolute inset-0 bg-gradient-to-t from-slate-950/92 via-slate-950/50 to-slate-950/25"
           />
 
-          <div className="relative z-10 flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-white/95 border border-white/40 flex items-center justify-center overflow-hidden shrink-0">
+          <div className="relative z-10 flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-white/95 border border-white/30 flex items-center justify-center overflow-hidden shrink-0 shadow-sm">
               {!iconImgError ? (
                 <img
                   src={brandIconImg}
@@ -74,29 +74,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
                   className="w-full h-full object-cover"
                 />
               ) : (
-                <Sprout className="w-5 h-5 text-[#2F8F3A]" />
+                <Sprout className="w-5 h-5 text-emerald-600" />
               )}
             </div>
-            <span className="text-sm font-semibold text-white tracking-tight">
+            <span className="text-sm font-bold text-white tracking-tight">
               Frutas e Legumes
             </span>
           </div>
 
-          <div className="relative z-10 space-y-1.5 mt-12 md:mt-0">
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white [text-wrap:balance]">
+          <div className="relative z-10 space-y-2 mt-12 md:mt-0">
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white [text-wrap:balance]">
               Gestão Diária da Secção
             </h1>
-            <p className="text-xs sm:text-sm text-white/85 leading-relaxed max-w-sm">
-              Controlo diário de tarefas, horários de refeição, stocks de frescos e pedidos de qualidade.
+            <p className="text-xs sm:text-sm text-slate-200/90 leading-relaxed max-w-sm">
+              Controlo diário de tarefas, validades, pastas de frutos secos, stocks e pedidos da secção.
             </p>
           </div>
         </div>
 
         {/* Painel de Identificação */}
-        <div className="md:col-span-6 p-6 sm:p-10 flex flex-col justify-between bg-surface-card">
+        <div className="md:col-span-6 p-7 sm:p-10 flex flex-col justify-between bg-surface-card">
           <div className="space-y-6 my-auto">
             <div>
-              <h2 className="text-lg font-bold text-on-surface tracking-tight">
+              <h2 className="text-xl font-extrabold text-on-surface tracking-tight">
                 Identificação de Colaborador
               </h2>
               <p className="text-xs sm:text-sm text-on-surface-muted mt-1">
@@ -131,7 +131,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
                     autoFocus
                     value={mecanographicNumber}
                     onChange={e => setMecanographicNumber(e.target.value)}
-                    className="w-full pl-10 pr-4 py-3 bg-surface-container border border-line rounded-xl text-base text-on-surface placeholder:text-on-surface-subtle focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary font-mono tabular-nums transition-colors font-semibold"
+                    placeholder="Ex: 12345"
+                    className="w-full pl-10 pr-4 py-3 bg-surface-container border border-line rounded-xl text-base text-on-surface placeholder:text-on-surface-subtle focus:bg-surface-card focus:outline-none focus:ring-2 focus:ring-primary/35 focus:border-primary font-mono tabular-nums transition-all font-semibold"
                   />
                 </div>
                 <p className="text-xs text-on-surface-subtle mt-1.5">
@@ -142,7 +143,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
               <button
                 type="submit"
                 disabled={isLoading || !mecanographicNumber.trim()}
-                className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-primary hover:bg-primary-hover disabled:bg-surface-container disabled:text-on-surface-subtle disabled:cursor-not-allowed text-on-primary font-semibold text-sm rounded-xl transition-colors cursor-pointer"
+                className="w-full flex items-center justify-center gap-2 py-3.5 px-4 bg-primary hover:bg-primary-hover disabled:bg-surface-container disabled:text-on-surface-subtle disabled:cursor-not-allowed text-on-primary font-bold text-sm rounded-xl shadow-xs hover:shadow transition-all active:scale-[0.99] cursor-pointer"
               >
                 <span>{isLoading ? 'A verificar...' : 'Entrar na Secção'}</span>
                 <ArrowRight className="w-4 h-4" />

@@ -2,8 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Collaborator, DailyTask, MealSchedule, TaskStatus, ShiftStatusInfo, TaskPerformanceResponse, CollaboratorIpScore } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { formatDatePt, isTaskStatusLockedForCollaborator } from '../utils/date.ts';
-import { PtdBoardIcon } from './MainMenuView.tsx';
 import {
+  ClipboardList,
   Salad,
   Sprout,
   Clock,
@@ -64,20 +64,78 @@ function buildIpScoreTooltip(score: CollaboratorIpScore): string {
   return parts.join('\n');
 }
 
-function isAutoManagedGestorDataRTask(description: string): boolean {
-  const norm = description
+type AutoManagedTaskInfo = {
+  kind: 'PRINCIPAL' | 'ADD_DATE' | 'ADD_EXCESS_STOCK' | 'TREAT_R';
+  badge: string;
+  badgeClass: string;
+  tooltip: string;
+  blockMessage: string;
+};
+
+function getAutoManagedTaskInfo(task: Pick<DailyTask, 'type' | 'description'>): AutoManagedTaskInfo | null {
+  if (task.type === 'PRINCIPAL') {
+    return {
+      kind: 'PRINCIPAL',
+      badge: 'Automático · Menu Tarefas',
+      badgeClass: 'bg-success-tint text-success-ink border-success-border',
+      tooltip:
+        'Assinalada automaticamente ao entrar no menu Tarefas no seu dia de trabalho (Manhã após as 04:00 · Tarde após as 14:00).',
+      blockMessage:
+        'A Tarefa Principal é assinalada automaticamente quando entra no menu Tarefas no seu dia de trabalho.',
+    };
+  }
+
+  const norm = (task.description || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase()
     .replace(/[’`]/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
-  return (
+
+  if (
     norm.includes("VERIFICAR R'S") ||
     norm.includes('VERIFICAR RS') ||
-    (norm.includes('VERIFICAR') && norm.includes('VALIDAD')) ||
-    norm.includes('DEPRECIAD')
-  );
+    (norm.includes('VERIFICAR') && norm.includes('VALIDAD'))
+  ) {
+    return {
+      kind: 'ADD_DATE',
+      badge: 'Automático · Validades',
+      badgeClass:
+        'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800/70',
+      tooltip:
+        'Assinalada automaticamente quando regista uma data para depreciar nas Validades no dia da tarefa.',
+      blockMessage:
+        'A tarefa "VERIFICAR R\'s e VALIDADES" é assinalada automaticamente ao acrescentar uma data nas Validades no dia da tarefa.',
+    };
+  }
+
+  if (norm === 'ANALISE EXCESSO STOCK' || (norm.includes('EXCESSO') && norm.includes('STOCK'))) {
+    return {
+      kind: 'ADD_EXCESS_STOCK',
+      badge: 'Automático · Stocks',
+      badgeClass:
+        'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/70',
+      tooltip:
+        'Assinalada automaticamente quando regista um Excesso de Stock no dia da tarefa.',
+      blockMessage:
+        'A tarefa "ANÁLISE EXCESSO STOCK" é assinalada automaticamente ao registar um Excesso de Stock no dia da tarefa.',
+    };
+  }
+
+  if (norm.includes('DEPRECIAD')) {
+    return {
+      kind: 'TREAT_R',
+      badge: 'Automático · Validades',
+      badgeClass:
+        'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800/70',
+      tooltip: 'Assinalada automaticamente quando trata uma data nas Validades.',
+      blockMessage:
+        'A tarefa "DEPRECIADOS (PML / APP R\'s)" é assinalada automaticamente ao tratar uma data nas Validades.',
+    };
+  }
+
+  return null;
 }
 
 export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate }) => {
@@ -207,20 +265,12 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
   }, [isAdmin, selectedDate]);
 
   const handleStatusClick = async (task: DailyTask, newStatus: TaskStatus) => {
-    if (!canViewAll && task.type === 'PRINCIPAL') {
+    const autoInfo = getAutoManagedTaskInfo(task);
+    if (!canViewAll && autoInfo) {
       setSaveFeedback({
         id: task.id,
         success: false,
-        msg: 'A tarefa principal é assinalada automaticamente ao aceder à app no dia de trabalho (Manhã após as 04:00 · Tarde após as 14:00).',
-      });
-      return;
-    }
-
-    if (!canViewAll && isAutoManagedGestorDataRTask(task.description)) {
-      setSaveFeedback({
-        id: task.id,
-        success: false,
-        msg: 'Esta tarefa é preenchida automaticamente pela app Gestor de Data R e não pode ser marcada por colaboradores.',
+        msg: autoInfo.blockMessage,
       });
       return;
     }
@@ -358,9 +408,8 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
     const isSaving = savingTaskId === task.id;
     const feedback = saveFeedback?.id === task.id ? saveFeedback : null;
     const isTaskLocked = !isAdmin && isTaskStatusLockedForCollaborator(task.date, clockNow);
-    const isPrincipalAuto = task.type === 'PRINCIPAL';
-    const isAutoGestorDataR = isAutoManagedGestorDataRTask(task.description);
-    const isLockedForCollabAuto = !canViewAll && (isAutoGestorDataR || isPrincipalAuto);
+    const autoInfo = getAutoManagedTaskInfo(task);
+    const isLockedForCollabAuto = !canViewAll && Boolean(autoInfo);
     const canAnswer =
       (canViewAll || task.mecanographicNumber === currentUser.mecanographicNumber) &&
       !isTaskLocked &&
@@ -406,15 +455,12 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
                 </span>
               )}
 
-              {isPrincipalAuto && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md border bg-success-tint text-success-ink border-success-border">
-                  Automático · Acesso à App
-                </span>
-              )}
-
-              {isAutoGestorDataR && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md border bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/70">
-                  Automático · Gestor de Data R
+              {autoInfo && (
+                <span
+                  title={autoInfo.tooltip}
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${autoInfo.badgeClass}`}
+                >
+                  {autoInfo.badge}
                 </span>
               )}
 
@@ -492,10 +538,8 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
             ) : (
               <span
                 title={
-                  isLockedForCollabAuto
-                    ? isPrincipalAuto
-                      ? 'Assinalada automaticamente ao aceder à app no dia de trabalho (Manhã > 04:00 · Tarde > 14:00).'
-                      : 'Preenchimento automático via app Gestor de Data R (não editável por colaboradores).'
+                  isLockedForCollabAuto && autoInfo
+                    ? autoInfo.tooltip
                     : isTaskLocked
                     ? 'Estado bloqueado: o prazo terminou às 02:00 do dia seguinte.'
                     : undefined
@@ -578,7 +622,7 @@ export const TasksView: React.FC<TasksViewProps> = ({ currentUser, selectedDate 
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-line min-w-0">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <PtdBoardIcon className="w-5 h-5 text-primary shrink-0" />
+            <ClipboardList className="w-5 h-5 text-primary shrink-0" />
             <h1 className="text-xl font-bold text-on-surface tracking-tight">
               Tarefas
             </h1>
